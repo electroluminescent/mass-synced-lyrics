@@ -19,7 +19,7 @@ export class FindPage {
   build() {
     const a = this.app;
     // ---- Add music
-    this.pathIn = el('input', { type: 'text', placeholder: 'Paste a folder or file path, then Enter',
+    this.pathIn = el('input', { type: 'text', placeholder: 'Folder or file path',
       onkeydown: (e) => { if (e.key === 'Enter' && this.pathIn.value.trim()) { a.openNew([this.pathIn.value.trim()]); this.pathIn.value = ''; } } });
     this.progress = el('div', { class: 'ingest hidden' },
       this.progText = el('div', { class: 'caption' }), this.progBar = el('progress'),
@@ -46,7 +46,7 @@ export class FindPage {
     // ---- Songs
     this.list = new SongList({ columns: ['title', 'artist', 'album', 'format', 'length', 'lyrics'],
       view: a.settings._ui.list_view, onView: (v) => a.setListView(v),
-      empty: 'Add or drop music to list it here. Double-click a song to open it in Edit.',
+      empty: '',
       onOpen: (r) => a.edit.load(r.id), onRemove: (rows) => a.removeRows(rows), onReveal: (r) => window.api.showItem(r.path) });
     this.count = el('span', { class: 'caption' });
     const songs = el('section', { class: 'card q-songs' },

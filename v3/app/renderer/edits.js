@@ -10,6 +10,7 @@
 //   {op:'insertBar', after, t}      a new, empty bar starting at t, after line `after`
 //   {op:'removeBar', i}
 //   {op:'times', i, start, words}   where the line and each of its words start (drags)
+//   {op:'batch', ops}               several of these as one step (moving or scaling a selection)
 
 export const MIN = 0.05;          // the shortest a word or bar can be (s)
 
@@ -95,6 +96,11 @@ export function apply(doc, op, duration) {
       if (op.words && op.words.length === ln.words.length) ln.words.forEach((w, k) => { w.t = op.words[k]; });
       if (ln.words.length) ln.words[0].t = ln.start;
       break;
+    }
+    case 'batch': {                                          // several edits as one (a selection moved together)
+      let r = d;
+      for (const o of op.ops) r = apply(r, o, duration);
+      return r;
     }
     default:
       throw new Error(`unknown edit ${op.op}`);
@@ -191,4 +197,65 @@ export function listScale(doc, width, cap = CAP) {
   let longest = 1;
   for (const ln of doc) longest = Math.max(longest, rowLayout(ln, cap).total);
   return Math.max(1, width) / longest;
+}
+
+// ---------------------------------------------------------------- edges and divides, selected together
+// Every place a time can be dragged in the list: each bar's start (which is also where the bar before ends) and
+// each word's start inside a bar. Selecting some of them selects everything between the first and the last.
+
+export function handles(doc) {
+  const out = [];
+  doc.forEach((ln, i) => {
+    out.push({ key: `s:${i}`, kind: 'start', i, t: ln.start });
+    ln.words.forEach((w, j) => { if (j > 0) out.push({ key: `w:${i}:${j}`, kind: 'word', i, j, t: w.t }); });
+  });
+  return out;
+}
+
+/** [first, last] index of the selection (everything between the first and last selected), or null. */
+export function selectionRange(hs, keys) {
+  let lo = -1, hi = -1;
+  hs.forEach((h, k) => { if (keys.has(h.key)) { if (lo < 0) lo = k; hi = k; } });
+  return lo < 0 ? null : [lo, hi];
+}
+
+/** New times for handles lo..hi when handle `grab` is dragged to t: moved together, or (scale) stretched from
+ *  the selected edge furthest from it. Kept inside the handles around the selection, in order. */
+export function rangeTimes(doc, hs, lo, hi, grab, t, scale, duration) {
+  const T = hs.slice(lo, hi + 1).map((h) => h.t);
+  const before = lo > 0 ? hs[lo - 1].t + MIN : 0;
+  const last = doc[doc.length - 1];
+  const after = hi + 1 < hs.length ? hs[hi + 1].t - MIN : Math.max(duration || 0, last ? last.end : 0) - MIN;
+  const g = hs[grab].t;
+  const anchor = grab - lo >= hi - grab ? lo : hi;                  // the selected edge furthest from the one held
+  if (scale && anchor !== grab) {
+    const A = hs[anchor].t;
+    let k = (t - A) / (g - A);
+    let gapMin = Infinity;
+    for (let i = 1; i < T.length; i++) gapMin = Math.min(gapMin, T[i] - T[i - 1]);
+    const kMin = Number.isFinite(gapMin) && gapMin > 0 ? MIN / gapMin : 0.01;
+    const far = anchor === lo ? T[T.length - 1] : T[0];
+    const kMax = anchor === lo ? (after - A) / Math.max(1e-6, far - A) : (A - before) / Math.max(1e-6, A - far);
+    k = Math.min(Math.max(k, kMin), Math.max(kMin, kMax));
+    return T.map((x) => A + (x - A) * k);
+  }
+  let delta = t - g;
+  delta = Math.min(Math.max(delta, before - T[0]), after - T[T.length - 1]);
+  return T.map((x) => x + delta);
+}
+
+/** The edit that puts handles lo.. at these times: one 'times' per line touched, as one step. */
+export function timesOp(doc, hs, lo, times) {
+  const lines = new Map();
+  times.forEach((t, k) => {
+    const h = hs[lo + k];
+    if (!lines.has(h.i)) {
+      const ln = doc[h.i];
+      lines.set(h.i, { op: 'times', i: h.i, start: ln.start, words: ln.words.map((w) => w.t) });
+    }
+    const o = lines.get(h.i);
+    const r = Math.round(t * 1000) / 1000;
+    if (h.kind === 'start') { o.start = r; if (o.words.length) o.words[0] = r; } else o.words[h.j] = r;
+  });
+  return { op: 'batch', ops: [...lines.values()] };
 }

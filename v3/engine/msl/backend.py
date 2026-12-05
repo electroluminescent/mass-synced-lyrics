@@ -12,8 +12,10 @@ Methods (params → result):
   track.open     {id}             → {track, candidates, heard}         (lyrics read now, from the file and beside it)
   audio.copy     {id}             → path of the playback copy (later)  events audio {id, progress}
   edits.save     {id, choice, edits} → saved: your edits to a song, one list of operations per version
-  heard.extract  {id, hint}       → words heard (later)               events heard {id, progress, note}
-  heard.stop
+  heard.extract  {id, hint}       → words heard (later)               events heard {id, progress, text, add}
+  heard.get      {id}             → the words heard, timed by the current Word timing setting
+  heard.stop     (also stops vocals.make)
+  vocals.make    {id}             → path of the separated vocals (later) events vocals {id, progress, text}
 
 Events: log {lines}, ingest {state, found, read, added, first}, rows {add: [row]}, settings, audio.
 """
@@ -25,7 +27,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import __version__, app_dir, decode, formats, heard, sources
+from . import __version__, app_dir, decode, formats, heard, sources, vocals
 from .library import Library, walk
 from .server import Deferred
 from .settings import Store, schema_json
@@ -54,7 +56,8 @@ class Backend:
             "library.rows": self.library.rows, "library.remove": self.library_remove,
             "library.clear": self.library_clear,
             "track.open": self.track_open, "audio.copy": self.audio_copy, "edits.save": self.edits_save,
-            "heard.extract": self.heard_extract, "heard.stop": self.heard_stop,
+            "heard.extract": self.heard_extract, "heard.stop": self.heard_stop, "heard.get": self.heard_get,
+            "vocals.make": self.vocals_make,
         }
         self._save_timer = None
         self.restored = 0
@@ -232,53 +235,110 @@ class Backend:
         row = fresh.to_json()
         return {"track": row, "candidates": [c.to_json() for c in cands],
                 "heard": self._heard_state(fresh.path), "edits": self._read_edits(fresh.id),
+                "vocals": vocals.cached(fresh.path),
                 "audio": {"native": row["native"], "path": fresh.path}}
 
-    # ---------------------------------------------------------------- extracting lyrics (Heard)
+    # ---------------------------------------------------------------- interpreting lyrics from audio (Interpreted)
     def _heard_state(self, path: str) -> dict:
         ok, why = heard.available()
-        got = heard.cached(path)
-        return {"status": "ready" if got else ("none" if ok else "unavailable"), "why": why,
-                "words": got["words"] if got else [], "model": got.get("model") if got else "",
-                "device": got.get("device") if got else "", "language": got.get("language") if got else ""}
+        got = heard.cached(path, self.store.get("heard_model"), self.store.get("heard_source")) or heard.cached(path)
+        if not got:
+            return {"status": "none" if ok else "unavailable", "why": why, "words": []}
+        return {"status": "ready", "why": why, **heard.timed(got, self.store.get("heard_timing"))}
 
-    def heard_extract(self, id: str, hint: str = "") -> Deferred:  # noqa: A002
+    def heard_get(self, id: str) -> dict:  # noqa: A002
+        t = self.library.get(id)
+        if t is None:
+            raise KeyError("That song isn't in the list any more.")
+        return self._heard_state(t.path)
+
+    def _start_job(self, kind: str, id: str, run, on_done) -> Deferred:
+        """One long job at a time (extracting lyrics, separating vocals), on its own thread."""
         d = Deferred()
         t = self.library.get(id)
         if t is None:
             d.reject("That song isn't in the list any more.")
             return d
         if self._heard_busy:
-            d.reject("Already extracting lyrics from another song: stop that first.")
+            d.reject("Busy with another song: stop that first.")
             return d
-        opts = self.opts()
         cancel = threading.Event()
         self._heard_cancel, self._heard_busy = cancel, id
         post = self.loop.post
 
         def work():
             try:
-                res = heard.extract(t.path, model=opts["heard_model"], device=opts["heard_device"],
-                                    language=opts["heard_language"].strip(), hint=hint if opts["heard_hint"] else "",
-                                    progress=lambda f: post(self.event, "heard", {"id": id, "progress": round(f, 3)}),
-                                    note=lambda n: post(self.event, "heard", {"id": id, "note": n}), cancel=cancel)
-                post(self.log, f"Extracted {len(res['words'])} words from {os.path.basename(t.path)} "
-                               f"({res['model']}, {res['device'].upper()}, {res['seconds']} s).")
-                post(done, True, {**self._heard_state(t.path), "status": "ready", "words": res["words"],
-                                  "model": res["model"], "device": res["device"], "language": res["language"]})
+                post(done, True, run(t, cancel))
             except decode.Cancelled:
                 post(done, False, "Stopped.")
             except Exception as e:
-                post(done, False, f"Couldn't extract the lyrics: {type(e).__name__}: {e}")
+                post(self.log, f"{kind} failed for {os.path.basename(t.path)}: {type(e).__name__}: {e}")
+                post(done, False, f"{type(e).__name__}: {e}")
 
         def done(ok, value):
             self._heard_busy = None
             self._heard_cancel = None
-            self.event("heard", {"id": id, "state": "done" if ok else "error"})
+            on_done(ok, value)
             (d.resolve if ok else d.reject)(value)
 
-        threading.Thread(target=work, daemon=True, name="heard").start()
+        threading.Thread(target=work, daemon=True, name=kind).start()
         return d
+
+    def heard_extract(self, id: str, hint: str = "") -> Deferred:  # noqa: A002
+        opts = self.opts()
+        post = self.loop.post
+        last = {"t": 0.0}
+
+        def progress(f, text=None):
+            now = time.monotonic()
+            if now - last["t"] > 0.25 or f >= 1:
+                last["t"] = now
+                post(self.event, "heard", {"id": id, "progress": round(f, 3), "text": text})
+                post(self.event, "activity", {"text": f"Interpreting lyrics: {text or ''}"})
+
+        def run(t, cancel):
+            name = os.path.basename(t.path)
+            post(self.log, f"Interpreting lyrics from {name}: {opts['heard_model']} model, listening to "
+                           f"{'the vocals' if opts['heard_source'] == 'vocals' else 'the whole mix'}.")
+            res = heard.extract(t.path, model=opts["heard_model"], device=opts["heard_device"],
+                                language=opts["heard_language"].strip(), hint=hint if opts["heard_hint"] else "",
+                                source=opts["heard_source"], timing=opts["heard_timing"], cancel=cancel,
+                                progress=progress, note=lambda n: post(self.event, "heard", {"id": id, "text": n}),
+                                words_cb=lambda w: post(self.event, "heard", {"id": id, "add": w}),
+                                log=lambda m: post(self.log, m))
+            post(self.log, f"Interpreted {len(res['words'])} words from {name} ({res['model']}, "
+                           f"{res['device'].upper()}, {res['seconds']} s).")
+            return {"status": "ready", "why": "", **res, "vocals_path": vocals.cached(t.path)}
+
+        def finished(ok, value):
+            self.event("heard", {"id": id, "state": "done" if ok else "error"})
+            self.event("activity", {"text": ""})
+
+        return self._start_job("Interpreting lyrics", id, run, finished)
+
+    def vocals_make(self, id: str) -> Deferred:  # noqa: A002
+        post = self.loop.post
+        last = {"t": 0.0}
+
+        def progress(f):
+            now = time.monotonic()
+            if now - last["t"] > 0.25 or f >= 1:
+                last["t"] = now
+                post(self.event, "vocals", {"id": id, "progress": round(f, 3), "text": f"Separating the vocals… {f * 100:.0f}%"})
+                post(self.event, "activity", {"text": f"Separating the vocals: {f * 100:.0f}%"})
+
+        def run(t, cancel):
+            t0 = time.monotonic()
+            p = vocals.separate(t.path, progress=progress, cancel=cancel,
+                                note=lambda n: post(self.event, "vocals", {"id": id, "text": n}))
+            post(self.log, f"Separated the vocals of {os.path.basename(t.path)} in {time.monotonic() - t0:.0f} s.")
+            return p
+
+        def finished(ok, value):
+            self.event("vocals", {"id": id, "state": "done" if ok else "error"})
+            self.event("activity", {"text": ""})
+
+        return self._start_job("Separating vocals", id, run, finished)
 
     def heard_stop(self) -> bool:
         if self._heard_cancel:

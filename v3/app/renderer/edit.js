@@ -7,9 +7,9 @@ import { AudioPlayer, bufferPeaks } from './audio.js';
 import { confirmBox, debounce, el, fmtClock, fmtTs, hint, menu } from './ui.js';
 import { icon, setIcon } from './icons.js';
 import { buildLanes, defaultChoice, formatBadge, lineAt } from './model.js';
-import { CAP, History, apply, docFrom, dragStart, dragWord, insertBarTime, listScale, replay, rowLayout, toLines, wordAt } from './edits.js';
+import { CAP, History, apply, docFrom, dragStart, dragWord, handles, insertBarTime, rangeTimes, replay, rowLayout, selectionRange, timesOp, toLines, wordAt } from './edits.js';
 import { SongList } from './songlist.js';
-import { Timeline } from './timeline.js';
+import { Timeline, flash } from './timeline.js';
 
 export class EditPage {
   constructor(app) {
@@ -25,6 +25,12 @@ export class EditPage {
     this.hist = new History();
     this.dragDoc = null;       // the document as it was when a drag started
     this.rows = [];            // the Edited list's rows, one per line of the document
+    this.handleSel = new Set(); // edges and divides selected in the list (everything between the first and last)
+    document.addEventListener('mousedown', (e) => {      // clicking anywhere else lets go of the selection
+      if (!this.handleSel.size || e.ctrlKey || (e.target.closest && e.target.closest('.handle, .menu'))) return;
+      if (this.lyr.contains(e.target) && e.target.closest('.seg, .bar')) return;   // decided on mouseup there
+      this.clearHandleSel();
+    }, true);
     this.saveEdits = debounce(() => this.persist(), 500);
     this.lanes = [];
     this.build();
@@ -35,7 +41,7 @@ export class EditPage {
 
   build() {
     const a = this.app;
-    this.list = new SongList({ columns: ['song', 'lyrics'], empty: 'Drop a file or folder here, or open music on Find.',
+    this.list = new SongList({ columns: ['song', 'lyrics'], empty: '',
       view: a.settings._ui.list_view, onView: (v) => a.setListView(v),
       onOpen: (r) => this.load(r.id), onRemove: (rows) => a.removeRows(rows), onReveal: (r) => window.api.showItem(r.path) });
     this.search = el('input', { type: 'search', placeholder: 'Search songs', oninput: (e) => this.list.setFilter(e.target.value) });
@@ -54,12 +60,24 @@ export class EditPage {
     this.audio.setVolume(this.s.playback_volume ?? 80);
     this.audioNote = el('span', { class: 'caption grow' });
     this.btnHeard = setIcon(el('button', { class: 'heard-btn', onclick: () => this.extract(), disabled: true,
-      hint: () => this.heardHint() }), 'mic', 'Extract lyrics');
+      hint: () => this.heardHint() }), 'ear', 'Interpret Lyrics from audio');
     this.heardNote = el('span', { class: 'caption heard-note' });
+    this.heardBar = el('progress', { class: 'heard-bar hidden', max: 1 });
+    this.btnMix = el('button', { class: 'small seg-btn on', onclick: () => this.setSource(false), hint: 'Play the song as it is' }, 'Mix');
+    this.btnVoc = el('button', { class: 'small seg-btn', onclick: () => this.setSource(true),
+      hint: 'Play only the vocals, separated from the music (the first time for a song, they are separated now: about a minute)' },
+    icon('mic', 14), 'Vocals');
+    this.srcCtl = el('div', { class: 'sl-views src-ctl' }, this.btnMix, this.btnVoc);
+    this.useVocals = false;
     const transport = el('div', { class: 'row transport' }, this.btnPlay,
       el('button', { class: 'icon', onclick: () => this.toLastStop(), hint: 'Back to where playback last stopped (Backspace)' }, icon('lastStop')),
-      this.time, el('span', { class: 'muted vol-icon' }, icon('volume')), this.vol, this.volLbl, this.audioNote, this.heardNote, this.btnHeard);
-    hint(this.btnPlay, 'Play / pause (Space) · Ctrl+Space: play again from where playback last started');
+      this.time, el('span', { class: 'muted vol-icon' }, icon('volume')), this.vol, this.volLbl, this.srcCtl, this.audioNote,
+      // the song's actions side by side, what they're doing underneath
+      el('div', { class: 'actions' }, el('div', { class: 'actions-row' }, this.btnHeard),
+        el('div', { class: 'actions-info' }, this.heardBar, this.heardNote)));
+    hint(this.btnPlay, () => (this.s.space_replays
+      ? 'Play / pause (Ctrl+Space) · Space: play again from where playback last started'
+      : 'Play / pause (Space) · Ctrl+Space: play again from where playback last started'));
 
     const seek = (t) => this.seek(t);
     const laneMenu = (lane, bar, t, e) => this.laneMenu(lane, bar, t, e);
@@ -69,7 +87,8 @@ export class EditPage {
         menu: (at, e) => this.barMenu(at.i, at.t, e) } });
     this.zm.span = this.s.view_seconds || 8;
 
-    this.versions = el('div', { class: 'versions' });
+    this.viewKey = 'edited';     // which timeline the list shows: Edited (to edit) or another (to look at)
+    this.viewBtn = el('button', { class: 'view-btn', onclick: () => this.viewMenu() });
     this.lyr = el('div', { class: 'lyrics' });
     this.lastWidth = 0;
     new ResizeObserver(() => {                     // a new width: rescale the bars (not while typing or dragging)
@@ -79,18 +98,17 @@ export class EditPage {
       this.renderLyrics();
     }).observe(this.lyr);
     this.lyr.addEventListener('wheel', () => { this.userScrolled = performance.now(); }, { passive: true });
-    this.lyrNote = el('div', { class: 'caption' });
+    this.lyrNote = el('div', { class: 'caption hidden' });   // kept for counts in hints and tests, not shown
     this.btnUndo = setIcon(el('button', { class: 'small', onclick: () => this.undo(), hint: 'Undo your last edit (Ctrl+Z)' }), 'undo', 'Undo');
     this.btnRedo = setIcon(el('button', { class: 'small', onclick: () => this.redo(), hint: 'Redo (Ctrl+Y or Ctrl+Shift+Z)' }), 'redo', 'Redo');
     this.btnReset = setIcon(el('button', { class: 'small', onclick: () => this.resetEdits(),
       hint: 'Back to this version as it was, without your edits (the other versions keep theirs)' }), 'reset', 'Revert to Original');
     const lower = el('div', { class: 'lower' },
-      el('div', { class: 'row' }, el('h2', { text: 'Edited', hint: 'Click a bar or word to type · drag an edge to change its length · right-click to insert or delete' }),
-        el('span', { class: 'grow' }), this.btnUndo, this.btnRedo, this.btnReset),
-      this.versions, this.lyrNote, this.lyr);
+      el('div', { class: 'row' }, this.viewBtn, el('span', { class: 'grow' }), this.btnUndo, this.btnRedo, this.btnReset),
+      this.lyrNote, this.lyr);
 
     const right = el('div', { class: 'right' },
-      el('div', { class: 'card head' }, el('div', { class: 'row' }, el('div', { class: 'grow' }, this.title, this.sub), this.badge), transport),
+      el('div', { class: 'card head' }, el('div', { class: 'row' }, el('div', { class: 'grow' }, this.title, this.sub)), transport),
       el('div', { class: 'card tl' }, this.ov.el, this.zm.el),
       el('div', { class: 'card grow-card' }, lower));
     this.el = el('section', { id: 'edit', class: 'page hidden' }, left, right);
@@ -99,8 +117,9 @@ export class EditPage {
   setRows(rows) { this.list.setRows(rows); }
 
   settingsChanged(changed) {
-    if ('view_seconds' in changed) this.zm.span = changed.view_seconds;
+    if ('view_seconds' in changed) { this.zm.span = changed.view_seconds; this.renderLyrics(); }
     if ('show_heard' in changed || 'src_embedded' in changed || 'heard_min_confidence' in changed) this.relane();
+    if ('heard_timing' in changed || 'heard_source' in changed || 'heard_model' in changed) this.refreshHeard();
     if ('playback_volume' in changed && document.activeElement !== this.vol) {
       this.vol.value = changed.playback_volume; this.volLbl.textContent = changed.playback_volume + '%'; this.audio.setVolume(changed.playback_volume);
     }
@@ -110,11 +129,16 @@ export class EditPage {
   /** Open a song (resumeAt: where to put the needle once it's loaded, when reopening where you left off). */
   async load(id, { resumeAt = 0 } = {}) {
     const tok = ++this.loadToken;
+    this.playingCopy = false;
     this.resumeAt = resumeAt;
     this.app.showTab('edit');
     this.audio.unload();
     this.lastStop = null;
     this.peaks = null;
+    this.buffers = { mix: null, vocals: null };
+    this.vocalPeaks = null;
+    this.useVocals = false;
+    this.markSource();
     this.btnPlay.disabled = true;
     this.audioNote.textContent = 'Opening…';
     let open;
@@ -130,16 +154,17 @@ export class EditPage {
     this.app.upsertRows([t]);
     this.list.setViewing(t.id);
     this.title.textContent = t.title + (t.artist ? ` — ${t.artist}` : '');
-    this.sub.textContent = [t.album, t.name].filter(Boolean).join(' · ');
-    this.badge.textContent = formatBadge(t);
-    this.badge.classList.toggle('hidden', !this.badge.textContent);
+    this.sub.textContent = t.album || '';
+    hint(this.title, () => `${t.path}\n${formatBadge(t)}` + (this.playingCopy ? `\nPlayed from a copy (${this.s.decode_rate / 1000} kHz, ${this.s.decode_bits}-bit)` : ''));
     this.audio.duration = t.duration;
     const saved = open.edits || {};
     this.hist = new History(saved.edits);
     this.choice = open.candidates.some((c) => c.key === saved.choice) ? saved.choice : defaultChoice(open.candidates);
+    this.viewKey = 'edited';
+    for (const b of [this.btnUndo, this.btnRedo, this.btnReset]) b.classList.remove('hidden');
     this.rebuildDoc();
     this.relane();
-    this.heardNote.textContent = open.heard && open.heard.status === 'ready' ? `${open.heard.words.length} words heard` : '';
+    this.heardNote.textContent = open.heard && open.heard.status === 'ready' ? `${open.heard.words.length} words interpreted` : '';
     this.updateHeardButton();
     this.app.saveUi('last_track', t.id);
     this.app.saveUi('last_pos', resumeAt);
@@ -152,8 +177,8 @@ export class EditPage {
       this.audioNote.textContent = why;
       const path = await window.api.call('audio.copy', { id: t.id });
       if (tok !== this.loadToken) return null;
-      this.copyNote = `Playing a copy made for the player (${this.s.decode_rate / 1000} kHz, ${this.s.decode_bits}-bit): ` +
-        `${t.format} can't be played directly.`;
+      this.copyNote = '';
+      this.playingCopy = true;
       return path;
     };
     try {
@@ -171,6 +196,7 @@ export class EditPage {
       }
       if (tok !== this.loadToken) return;
       this.peaks = bufferPeaks(this.audio.buffer, 100);
+      this.buffers.mix = this.audio.buffer;
       this.btnPlay.disabled = false;
       if (this.resumeAt > 0 && this.resumeAt < this.audio.duration) this.audio.seek(this.resumeAt);
       this.resumeAt = 0;
@@ -180,6 +206,63 @@ export class EditPage {
       if (tok !== this.loadToken) return;
       this.audioNote.textContent = 'Can\'t play this file: ' + (e.message || e);
     }
+  }
+
+  // ---------------------------------------------------------------- Mix / Vocals
+  markSource(busy = null) {
+    this.btnMix.classList.toggle('on', !this.useVocals);
+    this.btnVoc.classList.toggle('on', this.useVocals);
+    const v = this.open && this.open.vocals;
+    setIcon(this.btnVoc, 'mic', busy !== null ? `Vocals ${Math.round(busy * 100)}%` : 'Vocals');
+    this.btnVoc.classList.toggle('pending', !v && busy === null);
+  }
+
+  async setSource(vocals) {
+    if (!this.open || !this.audio.ready) return;
+    if (!vocals) {
+      if (this.useVocals && this.buffers.mix) { this.audio.use(this.buffers.mix); this.useVocals = false; this.waveChanged(); }
+      this.markSource();
+      return;
+    }
+    if (this.useVocals) return;
+    const id = this.open.track.id;
+    try {
+      if (!this.buffers.vocals) {
+        let path = this.open.vocals;
+        if (!path) {
+          this.vocalsBusy = id;
+          this.markSource(0);
+          path = await window.api.call('vocals.make', { id });
+          if (!this.open || this.open.track.id !== id) return;
+          this.open.vocals = path;
+        }
+        const buf = await this.audio.decode(await window.api.readAudio(path));
+        if (!this.open || this.open.track.id !== id) return;
+        this.buffers.vocals = buf;
+        this.vocalPeaks = bufferPeaks(buf, 100);
+      }
+      this.audio.use(this.buffers.vocals);
+      this.useVocals = true;
+      this.waveChanged();
+    } catch (e) {
+      if (e.message !== 'Stopped.') this.app.error('Couldn\'t separate the vocals: ' + (e.message || e));
+    } finally {
+      this.vocalsBusy = null;
+      this.markSource();
+    }
+  }
+
+  vocalsEvent(d) {
+    if (!this.open || d.id !== this.open.track.id) return;
+    if (d.progress !== undefined && this.vocalsBusy) this.markSource(d.progress);
+    if (d.text && !this.heardBusy) this.audioNote.textContent = d.state ? this.copyNote || '' : d.text;
+    if (d.state) this.audioNote.textContent = this.copyNote || '';
+  }
+
+  waveChanged() {
+    const model = { peaks: this.useVocals ? this.vocalPeaks : this.peaks, vocals: this.useVocals };
+    this.ov.setModel(model);
+    this.zm.setModel(model);
   }
 
   audioProgress(d) {
@@ -197,11 +280,12 @@ export class EditPage {
   relane() {
     const open = this.open;
     this.lanes = buildLanes(open, this.s, this.choice, this.chosen() && this.chosen().synced ? toLines(this.doc) : null);
-    for (const l of this.lanes) l.chosenHere = l.cand && l.cand === this.choice;
-    const model = { duration: open ? this.duration() : 0, peaks: this.peaks, lanes: this.lanes, peakRate: 100 };
+    for (const l of this.lanes) l.chosenHere = l.key === this.viewKey;
+    const model = { duration: open ? this.duration() : 0, peaks: this.useVocals ? this.vocalPeaks : this.peaks,
+      vocals: this.useVocals, lanes: this.lanes, peakRate: 100 };
     this.ov.setModel(model);
     this.zm.setModel(model);
-    this.renderVersions();
+    this.renderViewButton();
     this.renderLyrics();
     this.btnUndo.disabled = !this.hist.canUndo(this.choice || '');
     this.btnRedo.disabled = !this.hist.canRedo(this.choice || '');
@@ -211,7 +295,7 @@ export class EditPage {
   /** Timelines and the list after the document changed (rowOnly: just that row of the list, during drags). */
   changed(rowOnly = null) {
     this.lanes = buildLanes(this.open, this.s, this.choice, toLines(this.doc));
-    for (const l of this.lanes) l.chosenHere = l.cand && l.cand === this.choice;
+    for (const l of this.lanes) l.chosenHere = l.key === this.viewKey;
     this.ov.setModel({ lanes: this.lanes });
     this.zm.setModel({ lanes: this.lanes });
     if (rowOnly !== null) this.renderRow(rowOnly); else this.renderLyrics();
@@ -225,9 +309,49 @@ export class EditPage {
     this.saveEdits();
   }
 
-  chooseLane(l) { if (l.cand) this.choose(l.cand); }
+  /** A timeline's name clicked: show it in the list (Edited to edit it; the others to look at). */
+  chooseLane(l) { this.setView(l.key); }
 
-  renderVersions() {
+  setView(key) {
+    if (!this.lanes.some((l) => l.key === key)) key = 'edited';
+    this.viewKey = key;
+    this.clearHandleSel();
+    for (const l of this.lanes) l.chosenHere = l.key === key;
+    this.ov.drawLabels();
+    this.zm.drawLabels();
+    this.renderViewButton();
+    this.renderLyrics();
+    const editing = key === 'edited';
+    for (const b of [this.btnUndo, this.btnRedo, this.btnReset]) b.classList.toggle('hidden', !editing);
+  }
+
+  viewedLane() { return this.lanes.find((l) => l.key === this.viewKey) || this.lanes.find((l) => l.key === 'edited'); }
+
+  renderViewButton() {
+    const l = this.viewedLane();
+    if (!l) { this.viewBtn.replaceChildren('Edited'); return; }
+    this.viewBtn.style.setProperty('--lane', l.color);
+    this.viewBtn.replaceChildren(icon(l.icon || 'pencil', 16), el('span', { text: l.label }),
+      l.key === 'edited' ? null : el('span', { class: 'ro', text: 'view only' }), icon('chevron', 14, 'dd'));
+    hint(this.viewBtn, l.key === 'edited'
+      ? `Edited: your copy of ${this.chosen() ? this.chosen().label : 'a version'}. Click a bar or word to type, drag an edge, right-click to insert or delete.\nClick to show another timeline here (view only).`
+      : `${l.label}: view only. Click to show Edited or another timeline.`);
+  }
+
+  viewMenu() {
+    const r = this.viewBtn.getBoundingClientRect();
+    const cands = this.open ? this.open.candidates.filter((c) => c.synced) : [];
+    menu([
+      ...this.lanes.map((l) => ({ label: l.label + (l.key === 'edited' ? '' : '  (view only)'), checked: l.key === this.viewKey,
+        disabled: l.key !== 'edited' && !l.bars.length, action: () => this.setView(l.key) })),
+      '-',
+      { label: 'Start Edited from', sub: cands.length ? cands.map((c) => ({ label: c.label, checked: c.key === this.choice,
+        hint: c.detail + (this.hist.canUndo(c.key) ? '\nHas your edits (kept)' : ''), action: () => { this.choose(c.key); this.setView('edited'); } }))
+        : [{ label: 'No synced versions', disabled: true }] },
+    ], r.left, r.bottom + 2);
+  }
+
+  renderVersionsUnused() {
     const cands = this.open ? this.open.candidates : [];
     this.versions.replaceChildren(...cands.map((c) => el('button', {
       class: 'small' + (c.key === this.choice ? ' on' : ''),
@@ -239,11 +363,11 @@ export class EditPage {
 
   chosen() { return this.open ? this.open.candidates.find((c) => c.key === this.choice) || null : null; }
 
-  // ---------------------------------------------------------------- extracting lyrics (Heard)
+  // ---------------------------------------------------------------- interpreting lyrics from audio (Interpreted)
   heardHint() {
     const h = this.open && this.open.heard;
-    const base = 'Listen to this song and write down the words sung, each with how sure it is (the Heard timeline, ' +
-      'brighter the surer). Runs on the CPU, or an NVIDIA GPU when it can (Configuration, Extracting lyrics).';
+    const base = 'Listen to this song and write down the words sung, each with how sure it is (the Interpreted timeline, ' +
+      'brighter the surer). Runs on the CPU, or an NVIDIA GPU when it can (Configuration, Interpreting lyrics).';
     if (!h) return base;
     if (h.status === 'unavailable') return base + '\n\nNot available: ' + h.why;
     if (h.status === 'ready') return base + `\n\nDone before (${h.model}): press to listen again.`;
@@ -253,8 +377,8 @@ export class EditPage {
   updateHeardButton() {
     const h = this.open && this.open.heard;
     this.btnHeard.disabled = !this.open || !!(h && h.status === 'unavailable');
-    if (this.heardBusy) { setIcon(this.btnHeard, 'stop', 'Stop extracting'); this.btnHeard.disabled = false; }
-    else setIcon(this.btnHeard, 'mic', h && h.status === 'ready' ? 'Extract again' : 'Extract lyrics');
+    if (this.heardBusy) { setIcon(this.btnHeard, 'stop', 'Stop interpreting'); this.btnHeard.disabled = false; }
+    else setIcon(this.btnHeard, 'ear', h && h.status === 'ready' ? 'Interpret again' : 'Interpret Lyrics from audio');
   }
 
   async extract() {
@@ -264,52 +388,98 @@ export class EditPage {
     const c = this.chosen();
     const hint = c ? c.lines.map((l) => l.text).filter(Boolean).join(' ') : '';
     this.heardBusy = id;
+    this.open.heard = { ...(this.open.heard || {}), status: 'partial', words: [] };    // words appear as they're heard
+    this.relane();
     this.updateHeardButton();
-    this.heardNote.textContent = 'Starting…';
+    this.heardProgress(0, 'Starting…');
     try {
       const res = await window.api.call('heard.extract', { id, hint });
       if (this.open && this.open.track.id === id) {
         this.open.heard = res;
-        this.heardNote.textContent = `${res.words.length} words heard`;
+        if (res.vocals_path) { this.open.vocals = res.vocals_path; this.markSource(); }
+        this.heardNote.textContent = `${res.words.length} words interpreted`;
         this.relane();
       }
     } catch (e) {
-      if (this.open && this.open.track.id === id) this.heardNote.textContent = e.message === 'Stopped.' ? 'Stopped.' : '';
-      if (e.message !== 'Stopped.') this.app.error(e.message || String(e));
+      if (this.open && this.open.track.id === id) {
+        this.heardNote.textContent = e.message === 'Stopped.' ? 'Stopped.' : 'Failed: see Activity';
+        const h = await window.api.call('heard.get', { id }).catch(() => null);   // what was there before
+        if (h && this.open && this.open.track.id === id) { this.open.heard = h; this.relane(); }
+      }
+      if (e.message !== 'Stopped.') this.app.error('Couldn\'t interpret the lyrics: ' + (e.message || String(e)));
     } finally {
       this.heardBusy = null;
+      this.heardBar.classList.add('hidden');
       this.updateHeardButton();
     }
   }
 
-  heardEvent(d) {
-    if (!this.open || d.id !== this.open.track.id || !this.heardBusy) return;
-    if (d.note) this.heardNote.textContent = d.note;
-    if (d.progress !== undefined) this.heardNote.textContent = `Listening… ${Math.round(d.progress * 100)}%`;
+  heardProgress(f, text) {
+    this.heardBar.classList.remove('hidden');
+    if (f === null || f === undefined) this.heardBar.removeAttribute('value'); else this.heardBar.value = f;
+    if (text) this.heardNote.textContent = text;
   }
 
+  heardEvent(d) {
+    if (!this.open || d.id !== this.open.track.id || !this.heardBusy) return;
+    if (d.add && this.open.heard) {
+      this.open.heard.words.push(...d.add);
+      if (!this.relaneSoon) {
+        this.relaneSoon = setTimeout(() => { this.relaneSoon = null; this.relane(); }, 300);
+      }
+    }
+    if (d.progress !== undefined) this.heardProgress(d.progress, d.text);
+    else if (d.text) this.heardNote.textContent = d.text;
+  }
+
+  async refreshHeard() {
+    // Word timing changed: the words heard are re-timed (no listening again)
+    if (!this.open || this.heardBusy) return;
+    const id = this.open.track.id;
+    const h = await window.api.call('heard.get', { id }).catch(() => null);
+    if (h && this.open && this.open.track.id === id) { this.open.heard = h; this.relane(); }
+  }
+
+  /** Right-click anywhere on the timelines: what fits where you clicked, then the controls. */
   laneMenu(lane, bar, t, e) {
-    if (lane.heard && bar) {
+    const items = [];
+    if (lane && lane.heard && bar) {
       const pct = Math.floor(bar.conf * 100);
       const cur = this.s.heard_min_confidence ?? 50;
-      menu([
+      items.push(
         { label: `“${bar.text}”: ${Math.round(bar.conf * 100)}% sure`, disabled: true },
         '-',
         { label: `Include it: Confident from ${pct}%`, disabled: bar.conf * 100 >= cur,
           hint: 'Lower Confident from to this word, so it and every word at least as sure count', action: () => this.app.setSetting('heard_min_confidence', pct) },
         { label: `Leave it out: Confident from ${Math.min(100, pct + 1)}%`, disabled: bar.conf * 100 < cur,
           hint: 'Raise Confident from just above this word, so it and every word less sure are left out', action: () => this.app.setSetting('heard_min_confidence', Math.min(100, pct + 1)) },
-        '-',
-        { label: 'Play from this word', action: () => this.seek(bar.start) },
-      ], e.clientX, e.clientY);
-    } else if (lane.cand) {
-      menu([{ label: `Show ${lane.label} in Edited`, action: () => this.choose(lane.cand) },
-        ...(bar ? [{ label: 'Play from this line', action: () => this.seek(bar.start) }] : [])], e.clientX, e.clientY);
+        { label: 'Play from this word', action: () => this.seek(bar.start) });
+    } else if (lane && lane.cand) {
+      items.push({ label: `Show ${lane.label} in the list (view only)`, action: () => this.setView(lane.key) });
+      if (lane.cand !== this.choice) items.push({ label: `Start Edited from ${lane.label}`, action: () => { this.choose(lane.cand); this.setView('edited'); } });
+      if (bar) items.push({ label: 'Play from this line', action: () => this.seek(bar.start) });
+    } else if (t !== null && t !== undefined) {
+      items.push({ label: `Play from ${fmtTs(t)}`, action: () => this.seek(t) });
     }
+    menu([...items, ...this.controlItems(items.length > 0)], e.clientX, e.clientY);
+  }
+
+  /** The Controls section of the timelines' menus. */
+  controlItems(separate = true) {
+    const swapped = !!this.s.space_replays;
+    return [
+      ...(separate ? ['-'] : []),
+      { label: 'Controls', disabled: true },
+      { label: 'Space plays again from where playback last started', checked: swapped,
+        hint: swapped ? 'On: Space plays again from where it last started, Ctrl+Space plays and pauses'
+          : 'Off: Space plays and pauses, Ctrl+Space plays again from where it last started',
+        action: () => this.app.setSetting('space_replays', !swapped) },
+    ];
   }
 
   // ---------------------------------------------------------------- editing
   edit(op, focus = null) {
+    if (op.op !== 'times' && op.op !== 'word' && op.op !== 'text') this.handleSel.clear();
     try {
       this.doc = apply(this.doc, op, this.duration());
     } catch (e) {
@@ -325,13 +495,13 @@ export class EditPage {
     this.btnUndo.disabled = !this.hist.canUndo(this.choice);
     this.btnRedo.disabled = !this.hist.canRedo(this.choice);
     this.btnReset.disabled = this.btnUndo.disabled;
-    this.renderVersions();
+    this.renderViewButton();
     if (focus) this.focusField(focus);
     this.saveEdits();
   }
 
-  undo() { if (this.hist.undo(this.choice)) { this.rebuildDoc(); this.afterEdit(); } }
-  redo() { if (this.hist.redoOne(this.choice)) { this.rebuildDoc(); this.afterEdit(); } }
+  undo() { if (this.hist.undo(this.choice)) { this.handleSel.clear(); this.rebuildDoc(); this.afterEdit(); } }
+  redo() { if (this.hist.redoOne(this.choice)) { this.handleSel.clear(); this.rebuildDoc(); this.afterEdit(); } }
 
   async resetEdits() {
     if (!this.hist.canUndo(this.choice)) return;
@@ -398,6 +568,7 @@ export class EditPage {
       { label: 'Delete bar', action: () => this.edit({ op: 'removeBar', i }), hint: 'The bar before it then lasts until the next one' },
       '-',
       { label: 'Play from this bar', action: () => this.seek(ln.start) },
+      ...this.controlItems(),
     ], e.clientX, e.clientY);
   }
 
@@ -408,9 +579,12 @@ export class EditPage {
   }
 
   renderLyrics() {
-    const c = this.chosen();
     this.lyrIdx = -2;
     this.lyrWord = null;
+    this.listDoc = this.doc;
+    if (this.viewKey !== 'edited' && this.open) { this.renderView(); return; }
+    this.listEditable = true;
+    const c = this.chosen();
     if (!c) { this.lyrNote.textContent = ''; this.lyr.replaceChildren(); this.rows = []; return; }
     if (!c.synced) {
       this.lyrNote.textContent = 'Plain lyrics (no timing): choose a synced version to edit timing.';
@@ -418,17 +592,71 @@ export class EditPage {
       this.lyr.replaceChildren(...c.lines.map((ln) => el('div', { class: 'ln plain', text: ln.text || ' ' })));
       return;
     }
-    this.listPps = listScale(this.doc, this.listWidth());
+    // the close-up's scale (its seconds across the list's width), so bars look as long as there; a line longer
+    // than the list is squeezed to fit it (and marked with its real length)
+    this.listW = this.listWidth();
+    this.listPps = this.listW / Math.max(1, this.s.view_seconds || 8);
+    this.rowPps = [];
     const n = this.doc.filter((l) => l.text).length;
     const capped = this.doc.some((l) => rowLayout(l).segs.some((sg) => sg.capped));
     this.lyrNote.textContent = `${n} bars` + (this.doc.some((l) => l.words.length) ? ', some word by word' : '') +
       (capped ? ` · parts longer than ${CAP} s are drawn ${CAP} s long` : '') +
+      (this.doc.some((l) => rowLayout(l).total * this.listPps > this.listW) ? ' · lines longer than the list are squeezed to fit' : '') +
       (this.hist.canUndo(this.choice) ? ` · ${this.hist.list(this.choice).length} edit(s)` : '');
+    this.selKeys = this.selRange().keys;
     this.rows = this.doc.map((_, i) => this.makeRow(i));
     this.lyr.replaceChildren(...this.rows);
   }
 
+  /** Another timeline in the list: the same bars, to look at (its own lines; the words interpreted as phrases). */
+  renderView() {
+    this.listEditable = false;
+    const l = this.viewedLane();
+    const dur = this.duration();
+    let doc;
+    if (l.heard) {
+      doc = phrases((this.open.heard && this.open.heard.words) || [], dur);
+    } else {
+      const c = this.open.candidates.find((x) => x.key === l.cand);
+      if (!c) { this.lyr.replaceChildren(); this.rows = []; return; }
+      if (!c.synced) {
+        this.lyrNote.textContent = 'Plain lyrics (no timing)';
+        this.rows = [];
+        this.lyr.replaceChildren(...c.lines.map((ln) => el('div', { class: 'ln plain', text: ln.text || ' ' })));
+        return;
+      }
+      doc = docFrom(c, dur);
+    }
+    this.listDoc = doc;
+    this.listW = this.listWidth();
+    this.listPps = this.listW / Math.max(1, this.s.view_seconds || 8);
+    this.lyrNote.textContent = `${doc.filter((x) => x.text).length} ${l.heard ? 'phrases' : 'bars'} · view only`;
+    this.rows = doc.map((ln, i) => {
+      const lay = rowLayout(ln);
+      const k = lay.total * this.listPps > this.listW ? this.listW / (lay.total * this.listPps) : 1;
+      const pps = this.listPps * k;
+      const bar = el('div', { class: 'bar ro' + (ln.text ? '' : ' gap'), style: { width: Math.max(16, lay.total * pps) + 'px', '--lane': l.color } },
+        ...lay.segs.map((sg) => el('span', { class: 'seg' + (sg.j >= 0 ? ' word' : ''), 'data-j': sg.j,
+          style: { left: sg.x * pps + 'px', width: Math.max(6, sg.len * pps - 1) + 'px' }, text: sg.text,
+          title: sg.conf !== undefined ? `${Math.round(sg.conf * 100)}% sure` : '' })),
+        ...lay.segs.filter((sg) => sg.j >= 1).map((sg) => el('div', { class: 'divide', style: { left: sg.x * pps + 'px' } })));
+      bar.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        menu([{ label: 'Play from here', action: () => this.seek(ln.start) },
+          ...(l.cand ? [{ label: `Start Edited from ${l.label}`, action: () => { this.choose(l.cand); this.setView('edited'); } }] : []),
+          { label: 'Show Edited', action: () => this.setView('edited') }, ...this.controlItems()], e.clientX, e.clientY);
+      });
+      const ts = el('span', { class: 'ts', text: fmtTs(ln.start), hint: 'Play from here' });
+      ts.addEventListener('click', () => this.seek(ln.start));
+      const row = el('div', { class: 'ln' }, ts, el('span', { class: 'lead' }), bar, el('span', { class: 'lead' }));
+      row.dataset.i = i;
+      return row;
+    });
+    this.lyr.replaceChildren(...this.rows);
+  }
+
   renderRow(i) {
+    if (!this.listEditable) return;
     if (!this.rows || !this.rows[i] || !this.doc[i]) return;
     const r = this.makeRow(i);
     this.rows[i].replaceWith(r);
@@ -439,12 +667,21 @@ export class EditPage {
 
   makeRow(i) {
     const ln = this.doc[i];
-    const pps = this.listPps || 50;
     const lay = rowLayout(ln);
-    const bar = el('div', { class: 'bar' + (ln.text ? '' : ' gap'), style: { width: Math.max(16, lay.total * pps) + 'px' } });
+    const base = this.listPps || 50;
+    const squeeze = lay.total * base > this.listW ? this.listW / (lay.total * base) : 1;
+    const pps = base * squeeze;
+    this.rowPps[i] = pps;
+    const bar = el('div', { class: 'bar' + (ln.text ? '' : ' gap') + (squeeze < 1 ? ' squeezed' : ''),
+      style: { width: Math.max(16, lay.total * pps) + 'px' } });
+    if (squeeze < 1) {
+      bar.append(el('span', { class: 'cap squeeze', style: { left: lay.total * pps - 2 + 'px' },
+        title: `This line lasts ${(ln.end - ln.start).toFixed(1)} s: drawn ${Math.round(squeeze * 100)}% as long, to fit` },
+      icon('long', 12), `${(ln.end - ln.start).toFixed(1)} s`));
+    }
     for (const sg of lay.segs) {
       const inp = el('input', { type: 'text', class: 'seg' + (sg.j >= 0 ? ' word' : '') + (sg.capped ? ' capped' : ''), spellcheck: 'false',
-        placeholder: sg.j >= 0 ? '…' : (ln.text ? '' : 'gap — type to make it a bar'),
+        placeholder: sg.j >= 0 ? '…' : '',
         style: { left: sg.x * pps + 'px', width: Math.max(6, sg.len * pps - 1) + 'px' } });
       if (sg.capped) inp.title = `${sg.text ? '“' + sg.text + '” lasts' : 'Lasts'} ${sg.dur.toFixed(1)} s: drawn ${CAP} s long`;
       inp.value = sg.text;
@@ -459,13 +696,17 @@ export class EditPage {
       inp.addEventListener('focus', () => { inp.classList.add('editing'); inp.style.minWidth = Math.max(60, textWidth(inp) + 18) + 'px'; });
       inp.addEventListener('input', () => { inp.style.minWidth = Math.max(60, textWidth(inp) + 18) + 'px'; });
       inp.addEventListener('blur', (e) => this.commitField(inp, e.relatedTarget));
+      inp.addEventListener('mousedown', (e) => this.segDown(e, inp));
       bar.append(inp);
       if (sg.capped) bar.append(el('span', { class: 'cap', style: { left: (sg.x + sg.len) * pps - 2 + 'px' } }, icon('long', 12), `${sg.dur.toFixed(1)} s`));
     }
     // handles: the bar's start, each word's start (its length against the one before), the bar's end (the next bar's start)
     const handle = (x, hit, tip) => {
-      const hd = el('div', { class: 'handle' + (hit.kind === 'start' && hit.i === i ? ' start' : ''), style: { left: x - 4 + 'px' }, hint: tip });
-      hd.addEventListener('mousedown', (e) => this.listDragStart(e, hit));
+      const key = hit.kind === 'start' ? `s:${hit.i}` : `w:${hit.i}:${hit.j}`;
+      const hd = el('div', { class: 'handle' + (hit.kind === 'start' && hit.i === i ? ' start' : '') + (hit.i !== i ? ' end' : ''),
+        style: { left: x - 4 + 'px' }, hint: tip + '\nCtrl+click: select (with others: everything between) · drag a selection to move it, Ctrl+drag to stretch it' });
+      hd.dataset.key = key;
+      hd.addEventListener('mousedown', (e) => this.listDragStart(e, hit, key));
       bar.append(hd);
     };
     handle(0, { kind: 'start', i }, 'Drag to move where this bar starts');
@@ -490,34 +731,156 @@ export class EditPage {
     if (ln.text && next && next.text) hint(leadOut, 'Runs straight into the next line (no gap)');
     const row = el('div', { class: 'ln' }, ts, leadIn, bar, leadOut);
     row.dataset.i = i;
+    row.addEventListener('mousedown', (e) => { if (!e.target.closest('.seg, .handle, .ts')) this.bandStart(e, null); });
+    this.paintRow(row);
     return row;
   }
 
   /** The time at x pixels into a row's bar (inside a part drawn shorter than it lasts: its first CAP seconds). */
   listTime(ln, lay, x) {
-    const sec = x / (this.listPps || 50);
+    const sec = x / (this.rowPps[this.doc.indexOf(ln)] || this.listPps || 50);
     for (const sg of lay.segs) if (sec < sg.x + sg.len) return sg.a + Math.max(0, sec - sg.x);
     return ln.end - 0.01;
   }
 
-  listDragStart(e, hit) {
+  // ---------------------------------------------------------------- selecting edges and divides in the list
+  clearHandleSel() {
+    if (!this.handleSel.size) return;
+    this.handleSel.clear();
+    this.paintSelection();
+  }
+
+  selRange() {
+    const hs = handles(this.doc);
+    const r = selectionRange(hs, this.handleSel);
+    return { hs, r, keys: r ? new Set(hs.slice(r[0], r[1] + 1).map((h) => h.key)) : new Set() };
+  }
+
+  paintSelection() {
+    this.selKeys = this.selRange().keys;
+    for (const row of this.rows || []) this.paintRow(row);
+  }
+
+  paintRow(row) {
+    // selected edges and divides, and the parts between two of them
+    const keys = this.selKeys || new Set();
+    for (const hd of row.querySelectorAll('.handle')) hd.classList.toggle('sel', keys.has(hd.dataset.key));
+    const i = Number(row.dataset.i);
+    const ln = this.doc[i];
+    if (!ln) return;
+    for (const inp of row.querySelectorAll('input.seg')) {
+      const j = Number(inp.dataset.j);
+      const a = j > 0 ? `w:${i}:${j}` : `s:${i}`;
+      const b = j >= 0 && j + 1 < ln.words.length ? `w:${i}:${j + 1}` : `s:${i + 1}`;
+      inp.classList.toggle('in-sel', keys.has(a) && keys.has(b));
+    }
+  }
+
+  listDragStart(e, hit, key) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
-    const ln = this.doc[hit.i];
-    const t0 = hit.kind === 'start' ? ln.start : ln.words[hit.j].t;
-    const pps = this.listPps || 50;
+    const ctrl = e.ctrlKey || e.metaKey;
     const x0 = e.clientX;
-    this.listDragging = true;
-    document.body.classList.add('col-resizing');
-    this.dragBegin(hit);
-    const move = (ev) => this.dragMove(hit, Math.max(0, t0 + (ev.clientX - x0) / pps));
+    const pps = this.rowPps[hit.i] || this.listPps || 50;
+    const inSel = this.selRange().keys.has(key) && this.selRange().keys.size > 1;
+    let mode = null;                               // single (push), range (move together), scale (Ctrl: stretch)
+    let base = null, hs = null, lo = 0, hi = 0, grab = 0, t0 = 0;
+    const begin = () => {
+      base = this.doc;
+      if (ctrl && this.handleSel.size) {           // stretch from the selected edge furthest from this one
+        hs = handles(base);
+        const keys = new Set([...this.handleSel, key]);
+        [lo, hi] = selectionRange(hs, keys);
+        grab = hs.findIndex((h) => h.key === key);
+        mode = 'scale';
+      } else if (inSel) {
+        hs = handles(base);
+        [lo, hi] = selectionRange(hs, this.handleSel);
+        grab = hs.findIndex((h) => h.key === key);
+        mode = 'range';
+      } else {
+        this.clearHandleSel();
+        mode = 'single';
+        this.dragBegin(hit);
+      }
+      t0 = hit.kind === 'start' ? base[hit.i].start : base[hit.i].words[hit.j].t;
+      this.listDragging = true;
+      document.body.classList.add('col-resizing');
+    };
+    const move = (ev) => {
+      if (!mode) { if (Math.abs(ev.clientX - x0) < 3) return; begin(); }
+      const t = Math.max(0, t0 + (ev.clientX - x0) / pps);
+      if (mode === 'single') { this.dragMove(hit, t); return; }
+      const times = rangeTimes(base, hs, lo, hi, grab, t, mode === 'scale', this.duration());
+      this.dragOp = timesOp(base, hs, lo, times);
+      this.doc = apply(base, this.dragOp, this.duration());
+      this.changed();
+    };
     const up = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
+      if (!mode) {                                 // a click: Ctrl toggles this one in the selection
+        if (ctrl) {
+          if (this.handleSel.has(key)) this.handleSel.delete(key); else this.handleSel.add(key);
+          this.paintSelection();
+        } else this.clearHandleSel();
+        return;
+      }
       document.body.classList.remove('col-resizing');
       this.listDragging = false;
-      this.dragEnd(hit);
+      if (mode === 'single') { this.dragEnd(hit); return; }
+      const op = this.dragOp;
+      this.dragOp = null;
+      if (op) { this.hist.push(this.choice, op); this.afterEdit(); }
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  }
+
+  segDown(e, inp) {
+    // on a word or bar: a click types in it; a drag draws a box that selects the edges and divides it crosses
+    if (e.button !== 0 || document.activeElement === inp) return;
+    e.preventDefault();
+    this.bandStart(e, inp);
+  }
+
+  bandStart(e, inp) {
+    if (e.button !== 0) return;
+    const box = this.lyr;
+    const r0 = box.getBoundingClientRect();
+    const sx = e.clientX - r0.left, sy = e.clientY - r0.top + box.scrollTop;
+    const ctrl = e.ctrlKey || e.metaKey;
+    let band = null;
+    const move = (ev) => {
+      const x = ev.clientX - r0.left, y = ev.clientY - r0.top + box.scrollTop;
+      if (!band) {
+        if (Math.hypot(x - sx, y - sy) < 4) return;
+        band = el('div', { class: 'band' });
+        box.append(band);
+        this.listDragging = true;
+      }
+      Object.assign(band.style, { left: Math.min(x, sx) + 'px', top: Math.min(y, sy) + 'px',
+        width: Math.abs(x - sx) + 'px', height: Math.abs(y - sy) + 'px' });
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      if (!band) {                                 // a click
+        if (!ctrl) this.clearHandleSel();
+        if (inp) { inp.focus(); inp.select(); }
+        return;
+      }
+      const b = band.getBoundingClientRect();
+      band.remove();
+      this.listDragging = false;
+      if (!ctrl) this.handleSel.clear();
+      for (const hd of box.querySelectorAll('.handle')) {
+        const h = hd.getBoundingClientRect();                 // a mark the box touches (its middle, across)
+        const cx = h.left + h.width / 2;
+        if (cx >= b.left && cx <= b.right && h.bottom >= b.top && h.top <= b.bottom) this.handleSel.add(hd.dataset.key);
+      }
+      this.paintSelection();
     };
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
@@ -568,7 +931,7 @@ export class EditPage {
   toLastStop() { if (this.lastStop !== null) this.audio.seek(this.lastStop); }
 
   ctrlKey(e) {
-    if (e.key === ' ') { this.replayFromStart(); return true; }
+    if (e.key === ' ') { if (this.s.space_replays) this.toggle(); else this.replayFromStart(); return true; }
     const k = e.key.toLowerCase();
     if (k === 'z' && !e.shiftKey) { this.undo(); return true; }
     if (k === 'y' || (k === 'z' && e.shiftKey)) { this.redo(); return true; }
@@ -576,7 +939,7 @@ export class EditPage {
   }
 
   key(e) {
-    if (e.key === ' ') { this.toggle(); return true; }
+    if (e.key === ' ') { if (this.s.space_replays) this.replayFromStart(); else this.toggle(); return true; }
     if (e.key === 'ArrowLeft') { this.nudge(e.shiftKey ? -1 : -5); return true; }
     if (e.key === 'ArrowRight') { this.nudge(e.shiftKey ? 1 : 5); return true; }
     if (e.key === 'Backspace') { this.toLastStop(); return true; }
@@ -604,7 +967,8 @@ export class EditPage {
     this.time.textContent = `${fmtClock(pos)} / ${fmtClock(dur)}`;
     this.ov.draw(pos, this.audio.playing, this.lastStop);
     this.zm.draw(pos, this.audio.playing, this.lastStop);
-    const i = this.chosen() && this.chosen().synced ? lineAt(this.doc, pos) : -1;
+    const doc = this.listDoc || this.doc;
+    const i = doc && doc.length ? lineAt(doc, pos) : -1;
     if (i !== this.lyrIdx) {
       for (const old of this.lyr.querySelectorAll('.ln.now')) old.classList.remove('now');
       const cur = this.rows && this.rows[i];
@@ -615,14 +979,20 @@ export class EditPage {
       this.lyrIdx = i;
     }
     // what's playing, as precisely as the line allows: its word when it has word times, else the bar
-    const j = i >= 0 && this.doc[i] ? wordAt(this.doc[i], pos) : -1;
+    const j = i >= 0 && doc[i] ? wordAt(doc[i], pos) : -1;
     const key = i < 0 ? null : `${i}:${j}`;
     if (key !== this.lyrWord) {
-      for (const old of this.lyr.querySelectorAll('.playing')) old.classList.remove('playing');
+      for (const old of this.lyr.querySelectorAll('.playing')) { old.classList.remove('playing'); old.style.filter = ''; }
       const row = i >= 0 ? this.rows[i] : null;
-      const target = row ? (j >= 0 ? row.querySelector(`input[data-j="${j}"]`) : row.querySelector('.bar')) : null;
-      if (target) target.classList.add('playing');
+      this.playingEl = row ? (j >= 0 ? row.querySelector(`.seg[data-j="${j}"]`) : row.querySelector('.bar')) : null;
+      if (this.playingEl) this.playingEl.classList.add('playing');
       this.lyrWord = key;
+    }
+    if (this.playingEl && i >= 0) {          // just started: a flash, easing out over the word's (or line's) length
+      const ln = doc[i];
+      const a = j >= 0 ? ln.words[j].t : ln.start, b = j >= 0 && j + 1 < ln.words.length ? ln.words[j + 1].t : ln.end;
+      const f = this.audio.playing ? flash(pos, a, b) : 0;
+      this.playingEl.style.filter = f > 0.005 ? `brightness(${(1 + f * 1.4).toFixed(3)})` : '';
     }
   }
 
@@ -643,4 +1013,25 @@ function textWidth(inp) {
   if (!measure) measure = document.createElement('canvas').getContext('2d');
   measure.font = getComputedStyle(inp).font;
   return measure.measureText(inp.value || inp.placeholder || '').width;
+}
+
+/** Interpreted words as phrases for the list: a new phrase after a pause of 0.7 s or more, or every 10 words. */
+function phrases(words, duration) {
+  const out = [];
+  let cur = null;
+  for (const w of words) {
+    if (!cur || w[0] - cur.lastEnd >= 0.7 || cur.words.length >= 10) {
+      cur = { start: w[0], text: '', words: [], lastEnd: w[1] };
+      out.push(cur);
+    }
+    cur.words.push({ t: w[0], text: w[2], conf: w[3] });
+    cur.lastEnd = w[1];
+  }
+  const doc = [];
+  for (const p of out) {
+    doc.push({ start: p.start, text: p.words.map((w) => w.text).join(' '), words: p.words.length > 1 ? p.words : [] });
+    doc.push({ start: p.lastEnd, text: '', words: [] });                 // the pause after it
+  }
+  for (let i = 0; i < doc.length; i++) doc[i].end = i + 1 < doc.length ? doc[i + 1].start : Math.max(duration || 0, doc[i].start + 1);
+  return doc.filter((d, i) => d.text || (i + 1 < doc.length && doc[i + 1].start - d.start > 0.05));
 }

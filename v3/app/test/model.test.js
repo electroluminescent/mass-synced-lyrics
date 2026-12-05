@@ -11,7 +11,7 @@ const load = () => import(pathToFileURL(path.join(__dirname, '..', 'renderer', '
 const cand = (key, source, synced, lines) => ({ key, source, label: key, synced, lines, detail: '' });
 const L = (start, end, text, words) => ({ start, end, text, words });
 
-test('timelines: Heard, Current, each file beside the song, Edited', async () => {
+test('timelines: Interpreted, Current, each file beside the song, Edited', async () => {
   const m = await load();
   const open = { heard: { status: 'unavailable', why: 'x', words: [] }, candidates: [
     cand('embedded:USLT', 'embedded', true, [L(1, 3, 'a'), L(3, 5, '')]),

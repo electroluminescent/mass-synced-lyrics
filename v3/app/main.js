@@ -12,6 +12,10 @@ let backend = null;
 let quitting = false;
 let backendLog = '';
 
+// Tests and checks run a second copy beside yours: its own profile, so it isn't taken for a second start of yours
+// (which would just bring your window to the front) and doesn't share its cache.
+if (process.env.MSL_USER_DATA) app.setPath('userData', process.env.MSL_USER_DATA);
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {

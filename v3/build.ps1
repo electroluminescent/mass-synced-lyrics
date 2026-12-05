@@ -57,9 +57,10 @@ try {
         Step "End-to-end check of the built app"
         $env:MSL_APP_EXE = Join-Path $work "dist\electron\win-unpacked\MassSyncedLyrics3.exe"
         $env:MSL_SHOTS = Join-Path $work "dist\shots"
+        $env:MSL_E2E_HEARD = "1"        # also extract lyrics (tiny model) to check it runs to the end
         & node --test test\e2e.test.js
         $failed = $LASTEXITCODE
-        Remove-Item Env:\MSL_APP_EXE, Env:\MSL_SHOTS
+        Remove-Item Env:\MSL_APP_EXE, Env:\MSL_SHOTS, Env:\MSL_E2E_HEARD
         if ($failed) { throw "end-to-end check failed (screenshots: dist\shots)" }
     }
 } finally { Pop-Location }
@@ -85,7 +86,12 @@ if ($LASTEXITCODE) { throw "compiling the launcher failed" }
 if (-not $SkipChecks) {
     Step "Launching MassSyncedLyrics3.exe"
     # the way you start it: this build is set up on this computer, then the window must appear (off screen
-    # here) with the engine running
+    # here) with the engine running. Its own profile and settings, so a copy you have open isn't disturbed.
+    $checkHome = Join-Path $env:TEMP "msl3-launch-check"
+    Remove-Item -Recurse -Force $checkHome -ErrorAction SilentlyContinue
+    $realAppData = $env:APPDATA
+    $env:MSL_USER_DATA = Join-Path $checkHome "electron"
+    $env:APPDATA = Join-Path $checkHome "roaming"
     $env:MSL_HIDDEN = "1"
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Start-Process (Join-Path $out "MassSyncedLyrics3.exe") | Out-Null
@@ -114,6 +120,8 @@ if (-not $SkipChecks) {
     Remove-Item Env:\MSL_HIDDEN
     $again = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     Get-Process MassSyncedLyrics3, msl3-engine -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$installed*" } | Stop-Process -Force
+    $env:APPDATA = $realAppData
+    Remove-Item Env:\MSL_USER_DATA
     if (-not $shown) { throw "MassSyncedLyrics3.exe didn't open its window the second time" }
     Write-Host "MassSyncedLyrics3.exe: window in $first s the first time (setting up), $again s after that"
 }

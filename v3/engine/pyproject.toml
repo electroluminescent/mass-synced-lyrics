@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "msl"
-version = "3.0.0a4"
+version = "3.0.0a5"
 description = "Mass Synced Lyrics 3: the engine behind the desktop app"
 requires-python = ">=3.11"
 dependencies = ["mutagen>=1.47", "av>=12", "numpy>=1.26", "faster-whisper>=1.1"]

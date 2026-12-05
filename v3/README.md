@@ -4,21 +4,25 @@ A new start, built around how **one song** is processed: add it, open it in **Ed
 version of its lyrics on the timeline, choose one. Finding online, aligning on the GPU and writing come back
 on top of this, step by step. Version 2 (`../desktop`, `../src`) stays as it is until 3 does everything it did.
 
-## What works in 3.0.0-alpha.4
+## What works in 3.0.0-alpha.5
 
 **Launch:** `MassSyncedLyrics3.exe` in the project folder (or `v3\run.cmd`, which starts it). It's a small
 launcher: the first time after an update it sets the app up on this computer (from `.app3\` beside it, with a
 progress window), then it starts straight away. `v3\build.ps1` rebuilds it, after checking it (below).
 
-**Extract lyrics** (Edit, orange like the Heard timeline): listens to the song (speech recognition on the CPU, or
-an NVIDIA GPU when it can) and puts the words heard on the Heard timeline, brighter the surer. Words below
+**Interpret Lyrics from audio** (Edit, orange like the Interpreted timeline, ear icon): separates the vocals, listens to them (speech
+recognition on the CPU, or an NVIDIA GPU when it can) and puts the words on the Interpreted timeline as they're
+heard, brighter the surer, with a progress bar and each step in Activity. Word timing: snapped to sung sounds, or
+Whisper's own times (switch without listening again). **Mix / Vocals** plays the separated vocals. Words below
 *Confident from* (Configuration ▸ Extracting lyrics) are dimmed; right-click a heard word to include it or leave
 it out.
 
 **Editing (Edited):** drag a bar's start or a word mark in the close-up (the words it meets are pushed along).
-In the list below, the bars are scaled so the longest fits; a word or bar longer than 10 s is drawn 10 s long and
-marked. Each word is on its own segment: click to type, Enter or click elsewhere to keep it, Esc to cancel; drag
-an edge to change a length. The word (or bar) playing is highlighted and followed. Right-click a bar for **Insert word here** (divides it where
+In the list below, the bars are drawn at the close-up's scale; a line longer than the list is squeezed to fit and
+marked, and a part longer than 10 s is drawn 10 s long. Each word is on its own segment: click to type, Enter or click elsewhere to keep it, Esc to cancel; drag
+an edge to change a length; Ctrl+click edges and divides (or drag a box across a bar) to select them and
+everything between, then drag to move them together or Ctrl+drag to stretch them. The word (or bar) playing is
+highlighted, in the list and on the timelines, and followed. Right-click a bar for **Insert word here** (divides it where
 you clicked), **Insert bar after**, Delete word, Delete bar. Undo / Redo (Ctrl+Z, Ctrl+Y), *Revert to Original*. Edits are
 saved per song and per version, as a list of operations.
 
@@ -37,7 +41,7 @@ saved per song and per version, as a list of operations.
   (`Song.lrc`, `Song.en.lrc`), and optionally by title (`01 - Title.lrc`, `Artist - Title.lrc`) or plain `.txt`.
   The personal LRC collection from 2.x is gone.
 - **Edit:** the whole-song overview and a close-up (8 s, scrolling past the needle), each with its timelines:
-  - **Heard**: the words extracted from the song, brighter the surer (top),
+  - **Interpreted**: the words interpreted from the song, brighter the surer (top),
   - **Current**: the lyrics in the file,
   - one per **lyric file** beside the song,
   - **Edited**: your copy of the version chosen (click a timeline's name or a version button).
@@ -106,7 +110,7 @@ result becomes a Candidate with its own timeline, ranked by what the GPU heard o
 - **A song document**: one record per song (file signature, versions with provenance and scores, chosen
   version, edits, written state), saved in SQLite. 2.x spread this over rows, review sessions, choices and caches.
 - **Incremental rescans** by file signature (path, size, modified time) instead of reading everything again.
-- **Heard as the reference**: align once, keep the words heard with their times (the Heard timeline), and score
+- **Interpreted as the reference**: interpret once, keep the words with their times (the Interpreted timeline), and score
   every version against it (heard %, line offsets), instead of ranking inside a hidden step.
 - **Online sources searched in parallel**, cached per service, with polite rate limits (Feishin's pattern above).
 - **Writers per tag type** (ID3 SYLT+USLT for MP3, DSF, DFF, AIFF, WAV; Vorbis LYRICS; MP4 ©lyr; APE Lyrics;

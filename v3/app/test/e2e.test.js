@@ -72,7 +72,8 @@ async function until(page, fn, arg, timeout = 20000, what = '') {
 }
 
 function launch(home) {
-  const env = { ...process.env, MSL_HIDDEN: '1', APPDATA: path.join(home, 'roaming'), LOCALAPPDATA: path.join(home, 'local'),
+  const env = { ...process.env, MSL_HIDDEN: '1', MSL_USER_DATA: path.join(home, 'electron'),
+    APPDATA: path.join(home, 'roaming'), LOCALAPPDATA: path.join(home, 'local'),
     XDG_CONFIG_HOME: path.join(home, 'roaming'), XDG_CACHE_HOME: path.join(home, 'local') };
   if (process.platform === 'win32' && process.env.APPDATA) env.PYTHONUSERBASE = path.join(process.env.APPDATA, 'Python');
   if (!process.env.MSL_APP_EXE && process.env.MSL_PYTHON) env.MSL_PYTHON = process.env.MSL_PYTHON;
@@ -193,11 +194,89 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
 
     await page.keyboard.press(' ');
 
+    // ---- edges and divides: Ctrl+click two, everything between is selected; dragging moves them all, as one edit
+    await page.evaluate(() => window.app.edit.seek(0));
+    const handleBox = async (key, nth = 0) => (await page.locator(`#edit .lyrics .handle[data-key="${key}"]`).nth(nth).boundingBox());
+    const h1 = await handleBox('w:0:1');
+    await page.keyboard.down('Control');
+    await page.mouse.click(h1.x + h1.width / 2, h1.y + h1.height / 2);
+    const hEnd = await handleBox('s:1');                         // the end of the first bar (= the second bar's start)
+    await page.mouse.click(hEnd.x + hEnd.width / 2, hEnd.y + hEnd.height / 2);
+    await page.keyboard.up('Control');
+    const sel = await page.evaluate(() => [...window.app.edit.selKeys]);
+    assert.deepEqual(sel, ['w:0:1', 'w:0:2', 's:1']);
+    const before = await page.evaluate(() => ({ w1: window.app.edit.doc[0].words[1].t, s1: window.app.edit.doc[1].start }));
+    const g = await handleBox('w:0:2');
+    await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(g.x + g.width / 2 + 25, g.y + g.height / 2, { steps: 5 });
+    await page.mouse.up();
+    const after = await page.evaluate(() => ({ w1: window.app.edit.doc[0].words[1].t, s1: window.app.edit.doc[1].start }));
+    assert.ok(after.w1 > before.w1 + 0.05 && Math.abs((after.w1 - before.w1) - (after.s1 - before.s1)) < 0.002, JSON.stringify([before, after]));
+    await page.click('#edit .ptitle');                         // clicking elsewhere lets go of the selection
+    assert.equal(await page.evaluate(() => window.app.edit.handleSel.size), 0);
+    await page.keyboard.press('Control+z');                    // one step
+    await until(page, (b) => Math.abs(window.app.edit.doc[0].words[1].t - b.w1) < 0.002 && Math.abs(window.app.edit.doc[1].start - b.s1) < 0.002, before, 5000, 'the move undone');
+    // dragging across a bar (not clicking a word) draws a box that selects the edges and divides inside it
+    const row0 = await page.locator('#edit .lyrics .ln').first().locator('.bar').boundingBox();
+    await page.mouse.move(row0.x + 14, row0.y + row0.height / 2);       // on the first word, not its edge
+    await page.mouse.down();
+    await page.mouse.move(row0.x + row0.width * 0.8, row0.y + row0.height + 2, { steps: 6 });
+    await page.mouse.up();
+    const boxed = await page.evaluate(() => [...window.app.edit.handleSel]);
+    assert.ok(boxed.includes('w:0:1'), JSON.stringify(boxed));
+    assert.equal(await page.evaluate(() => document.activeElement.tagName), 'BODY');   // not typing
+    await page.click('#edit .ptitle');
+    await shot(page, '2b-selection');
+
+    // ---- the list's header: Edited, or another timeline to look at (bold on the timelines)
+    assert.match(await page.locator('#edit .view-btn').innerText(), /Edited/);
+    await page.click('#edit .view-btn');
+    await page.click('.menu .mi:has-text("Tone.lrc  (view only)") >> nth=-1');
+    await until(page, () => window.app.edit.viewKey === 'folder:Tone.lrc' && !window.app.edit.listEditable, null, 5000, 'Tone.lrc in the list');
+    assert.equal(await page.locator('#edit .lyrics input').count(), 0);               // view only
+    assert.ok(await page.evaluate(() => window.app.edit.lanes.find((l) => l.key === 'folder:Tone.lrc').chosenHere));
+    assert.match(await page.locator('#edit .view-btn').innerText(), /view only/);
+    await page.click('#edit .view-btn');
+    await page.click('.menu .mi:has-text("Edited")');
+    await until(page, () => window.app.edit.viewKey === 'edited' && window.app.edit.listEditable, null, 5000, 'back to Edited');
+
+    // ---- right-click anywhere on the timelines: a Controls section, with the Space / Ctrl+Space swap
+    const zbox = await page.locator('#edit .timeline.zoom canvas.main').boundingBox();
+    await page.mouse.click(zbox.x + zbox.width * 0.3, zbox.y + 30, { button: 'right' });
+    await page.click('.menu .mi:has-text("Space plays again")');
+    await until(page, () => window.app.settings.space_replays === true, null, 5000, 'Space swapped');
+    await page.mouse.click(zbox.x + zbox.width * 0.3, zbox.y + 30, { button: 'right' });
+    await page.click('.menu .mi:has-text("Space plays again")');
+    await until(page, () => window.app.settings.space_replays === false, null, 5000, 'Space back');
+
+    // ---- Mix / Vocals: the vocals are separated once, then played and drawn
+    await page.click('#edit .src-ctl button:has-text("Vocals")');
+    await until(page, () => window.app.edit.useVocals && window.app.edit.buffers.vocals, null, 240000, 'the vocals separated and playing');
+    // the waveforms are the vocals' own (not the mix's), in both views
+    assert.ok(await page.evaluate(() => { const e = window.app.edit;
+      return e.zm.model.vocals && e.vocalPeaks.length > 700 && e.zm.model.peaks === e.vocalPeaks && e.ov.model.peaks === e.vocalPeaks
+        && e.vocalPeaks !== e.peaks; }), 'the waveform shows the vocals');
+    await page.click('#edit .src-ctl button:has-text("Mix")');
+    await until(page, () => !window.app.edit.useVocals && !window.app.edit.zm.model.vocals
+      && window.app.edit.ov.model.peaks === window.app.edit.peaks, null, 5000, 'back to the mix, and its waveform');
+
+    if (process.env.MSL_E2E_HEARD) {
+      // ---- Interpret Lyrics from audio: progress shows, and it finishes (the tiny model, from the mix, to keep it quick)
+      await page.evaluate(() => { window.app.setSetting('heard_model', 'tiny'); window.app.setSetting('heard_source', 'mix'); });
+      await page.evaluate(() => { window.__heard = []; const f = window.app.edit.heardEvent.bind(window.app.edit);
+        window.app.edit.heardEvent = (d) => { window.__heard.push(d); f(d); }; });
+      await page.click('#edit .heard-btn');
+      await until(page, () => window.app.edit.heardBusy === null && window.app.edit.open.heard.status === 'ready', null, 600000, 'lyrics extracted');
+      const ev = await page.evaluate(() => window.__heard.filter((d) => d.progress !== undefined).length);
+      assert.ok(ev >= 2, `progress events: ${ev}`);
+    }
+
     // ---- the DSD song plays from its playback copy
     await page.evaluate(() => window.app.edit.load(window.app.rows[1].id));
     await until(page, () => window.app.edit.open.track.dsd && window.app.edit.audio.ready, null, 60000, 'the DSD song playable');
-    const dsdNote = await page.evaluate(() => window.app.edit.audioNote.textContent);
-    assert.match(dsdNote, /copy/);
+    assert.ok(await page.evaluate(() => window.app.edit.playingCopy), 'played from a copy');
+    assert.equal(await page.evaluate(() => window.app.edit.audioNote.textContent), '');   // no notes once it plays
     await page.evaluate(() => window.app.edit.seek(1.25));
     await page.evaluate(() => window.app.edit.rememberPosition());
     await page.waitForTimeout(400);

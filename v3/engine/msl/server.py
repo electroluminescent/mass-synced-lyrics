@@ -212,19 +212,36 @@ class Server:
         self.loop.post(self.backend.shutdown)               # the window went away: tidy up and leave
 
 
+def private_stdin():
+    """The requests, read from a private copy of standard input; the process's own standard input becomes NUL.
+
+    On Windows, a DLL starting up (numpy's OpenBLAS when faster-whisper or PyAV first uses numpy, and others)
+    asks Windows what its standard handles are. For a pipe that another thread is reading from, that question
+    waits until the read finishes, that is until the window sends something, so the import hangs. This is
+    what kept Extract lyrics on "Starting…" for ever. With standard input pointing at NUL, nothing waits."""
+    fd = os.dup(sys.stdin.fileno())                       # not inherited, and not the std handle any more
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        nul = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(nul, 0)
+        ctypes.windll.kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(nul))   # STD_INPUT_HANDLE
+    return os.fdopen(fd, "r", encoding="utf-8", newline=None)
+
+
 def main() -> None:
     # stdout carries the protocol only: anything printed by libraries goes to stderr instead
     out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n")
     sys.stdout = sys.stderr
-    try:
-        sys.stdin.reconfigure(encoding="utf-8")
-    except (AttributeError, ValueError):
-        pass
+    inp = private_stdin()
+    if os.environ.get("MSL_TRACE"):                       # debugging: every thread's stack every N s, on stderr
+        import faulthandler
+        faulthandler.dump_traceback_later(float(os.environ["MSL_TRACE"]), repeat=True, file=sys.stderr)
     server = Server(out)
     from .backend import Backend
 
     server.backend = Backend(server)
-    threading.Thread(target=server.read_stdin, args=(sys.stdin,), daemon=True).start()
+    threading.Thread(target=server.read_stdin, args=(inp,), daemon=True).start()
     server.loop.run()
 
 

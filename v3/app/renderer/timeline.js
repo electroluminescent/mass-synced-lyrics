@@ -5,13 +5,17 @@
 
 import { fmtClock, showTip, hideTip } from './ui.js';
 import { barAt, heardAlpha, tickStep } from './model.js';
+import { iconSrc } from './icons.js';
+
+const ICON_IMG = new Map();      // icons drawn on the label canvas, by name and colour
 
 const BG = '#1d1f24', WAVE = '#59606e', WAVE_PLAYED = '#8b93a3', PLAYHEAD = '#ff4d4d', LAST_STOP = '#4cc2ff';
+const WAVE_VOC = '#6f5a9c', WAVE_VOC_PLAYED = '#a58fd8';   // the vocals alone
 const RULER = '#9aa0aa', GRID = 'rgba(255,255,255,0.06)', TEXT = '#0d1117', LABEL = '#c9ced6';
 
 const GEO = {
-  overview: { wave: 54, lane: 13, gap: 3, ruler: 16, font: 10 },
-  zoom: { wave: 96, lane: 24, gap: 4, ruler: 18, font: 12 },
+  overview: { wave: 54, lane: 13, gap: 1, ruler: 16, font: 10 },
+  zoom: { wave: 96, lane: 24, gap: 1, ruler: 18, font: 12 },
 };
 
 export class Timeline {
@@ -44,6 +48,10 @@ export class Timeline {
       if (l) showTip(this.laneTip(l), e.clientX, e.clientY); else hideTip();
     });
     this.lbl.addEventListener('mouseleave', () => hideTip());
+    this.lbl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (this.laneMenu) this.laneMenu(this.laneAtY(e.offsetY), null, null, e);
+    });
     window.addEventListener('mousemove', (e) => this.move(e));
     window.addEventListener('mouseup', () => {
       const d = this.drag;
@@ -155,8 +163,12 @@ export class Timeline {
 
   context(e) {
     const lane = this.laneAtY(e.offsetY);
-    if (!lane) return;
     const t = this.clamp(this.xt(e.offsetX, this.pos || 0));
+    if (!lane) {                                           // the waveform or the ruler: just the general items
+      e.preventDefault();
+      if (this.laneMenu) this.laneMenu(null, null, t, e);
+      return;
+    }
     const b = barAt(lane.bars, t);
     if (lane.editable && this.edit && this.mode === 'zoom') {
       e.preventDefault();
@@ -199,10 +211,13 @@ export class Timeline {
     this.model.lanes.forEach((l, i) => {
       const y = this.laneY(i), mid = y + this.g.lane / 2;
       x.fillStyle = l.color;
-      x.fillRect(6, y + 1, 3, this.g.lane - 2);
+      x.fillRect(4, y + 1, 3, this.g.lane - 2);
+      const is = Math.min(16, this.g.lane - 2);
+      const img = l.icon ? this.icon(l.icon, l.color, is) : null;
+      if (img && img.complete) x.drawImage(img, 11, mid - is / 2, is, is);
       x.fillStyle = l.chosenHere ? '#ffffff' : LABEL;
       x.font = `${l.chosenHere ? '600 ' : ''}${this.g.font}px "Segoe UI", system-ui, sans-serif`;
-      x.fillText(clip(x, l.label, 100), 14, mid);
+      x.fillText(clip(x, l.label, 96 - is), 15 + is, mid);
       if (l.status === 'planned') {            // not connected yet: a hollow dot
         x.strokeStyle = '#8a8f99';
         x.beginPath(); x.arc(120, mid, 3, 0, Math.PI * 2); x.stroke();
@@ -210,9 +225,22 @@ export class Timeline {
     });
   }
 
+  icon(name, color, size) {
+    const key = `${name}|${color}|${size}`;
+    let img = ICON_IMG.get(key);
+    if (!img) {
+      img = new Image();
+      img.onload = () => this.drawLabels();
+      img.src = iconSrc(name, color, size * 2);
+      ICON_IMG.set(key, img);
+    } else if (!img.complete) img.addEventListener('load', () => this.drawLabels(), { once: true });
+    return img;
+  }
+
   draw(pos, playing, lastStop) {
     if (!this.w) return;
     this.pos = pos;
+    this.playing = playing;
     const x = this.cv.getContext('2d');
     x.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     if (this.mode === 'overview') {
@@ -222,14 +250,14 @@ export class Timeline {
       const px = this.tx(pos, pos);
       x.save();
       x.beginPath(); x.rect(0, 0, px, this.g.wave); x.clip();
-      this.drawWave(x, pos, WAVE_PLAYED);
+      this.drawWave(x, pos, this.model.vocals ? WAVE_VOC_PLAYED : WAVE_PLAYED);
       x.restore();
       this.drawPlaying(x, pos);
     } else {
       x.fillStyle = BG;
       x.fillRect(0, 0, this.w, this.h);
       this.drawGrid(x, pos);
-      this.drawWave(x, pos, WAVE);
+      this.drawWave(x, pos, this.model.vocals ? WAVE_VOC : WAVE);
       this.drawLanes(x, pos, true);
       this.drawRuler(x, pos);
     }
@@ -246,7 +274,7 @@ export class Timeline {
     x.fillStyle = BG;
     x.fillRect(0, 0, this.w, this.h);
     this.drawGrid(x, 0);
-    this.drawWave(x, 0, WAVE);
+    this.drawWave(x, 0, this.model.vocals ? WAVE_VOC : WAVE);
     this.drawLanes(x, 0, false);
     this.drawRuler(x, 0);
     return off;
@@ -292,10 +320,7 @@ export class Timeline {
       x.fillRect(0, y, this.w, g.lane);
       if (!l.bars.length) {
         if (l.status === 'planned' && l.key === 'heard') hatch(x, 0, y, this.w, g.lane);
-        if (l.note) {
-          x.fillStyle = '#7d838d';
-          x.fillText(l.note, 8 + (detail ? 0 : 0), y + g.lane / 2);
-        }
+        // (why it's empty is in the tooltip, not written on the timeline)
         return;
       }
       for (const b of l.bars) {
@@ -307,6 +332,9 @@ export class Timeline {
           x.fillStyle = l.color;
           x.fillRect(x0, y, bw, g.lane);
           x.globalAlpha = 1;
+          if (detail && pos >= b.start && pos < b.end) {
+            x.strokeStyle = '#ffffff'; x.lineWidth = 1.5; x.strokeRect(x0 + 0.75, y + 0.75, Math.max(1, bw - 1.5), g.lane - 1.5);
+          }
           if (bw > 14) {
             x.fillStyle = b.conf < l.minConf ? '#8a8f99' : TEXT;
             x.save(); x.beginPath(); x.rect(x0 + 1, y, bw - 2, g.lane); x.clip();
@@ -321,6 +349,7 @@ export class Timeline {
         x.globalAlpha = 1;
         x.fillStyle = l.color;
         x.fillRect(x0, y, Math.min(2, bw), g.lane);          // where the line starts
+        if (detail && pos >= b.start && pos < b.end) this.playingMark(x, b, pos, y, x0, x1);
         if (b.words.length) {
           // broken down word by word: each word starts on its own segment
           b.words.forEach((w, k) => {
@@ -348,16 +377,35 @@ export class Timeline {
   }
 
   drawPlaying(x, pos) {
-    // the bar playing in each lane, outlined (overview: the static layer doesn't know the position)
-    const g = this.g;
+    // overview: what's playing in each lane (the static layer doesn't know the position)
     this.model.lanes.forEach((l, i) => {
       const b = barAt(l.bars, pos);
       if (!b) return;
-      const y = this.laneY(i), x0 = this.tx(b.start, pos), x1 = this.tx(b.end, pos);
-      x.strokeStyle = '#ffffff';
-      x.lineWidth = 1;
-      x.strokeRect(x0 + 0.5, y + 0.5, Math.max(1, x1 - x0 - 1), g.lane - 1);
+      const x0 = this.tx(b.start, pos), x1 = this.tx(b.end, pos);
+      this.playingMark(x, b, pos, this.laneY(i), x0, x1);
     });
+  }
+
+  /** What's playing, as precisely as the bar allows: its word when it's timed word by word, else the bar. */
+  playingMark(x, b, pos, y, x0, x1) {
+    const g = this.g;
+    let a = x0, z = x1, ta = b.start, tz = b.end;
+    if (b.words && b.words.length) {
+      let k = -1;
+      for (let i = 0; i < b.words.length; i++) if (b.words[i].t <= pos) k = i;
+      if (k >= 0) {
+        ta = b.words[k].t;
+        tz = k + 1 < b.words.length ? b.words[k + 1].t : b.end;
+        a = this.tx(ta, pos);
+        z = k + 1 < b.words.length ? this.tx(tz, pos) : x1;
+      }
+    }
+    // a word (or line) that has just started flashes bright, easing out to its playing brightness over its length
+    x.fillStyle = `rgba(255,255,255,${(0.28 + (this.playing ? flash(pos, ta, tz) : 0)).toFixed(3)})`;
+    x.fillRect(a, y, Math.max(1, z - a - 1), g.lane);
+    x.strokeStyle = '#ffffff';
+    x.lineWidth = 1;
+    x.strokeRect(Math.round(x0) + 0.5, y + 0.5, Math.max(1, x1 - x0 - 1), g.lane - 1);
   }
 
   drawRuler(x, pos) {
@@ -386,6 +434,12 @@ export class Timeline {
     x.stroke();
     x.restore();
   }
+}
+
+/** How much brighter a part is, just after it starts: 0.45, easing out to 0 at its end. */
+export function flash(pos, start, end) {
+  const f = Math.min(1, Math.max(0, (pos - start) / Math.max(0.05, end - start)));
+  return 0.45 * (1 - f) * (1 - f);
 }
 
 function hatch(x, x0, y, w, h) {

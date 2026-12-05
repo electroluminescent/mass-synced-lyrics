@@ -88,3 +88,29 @@ test('the list: parts longer than 10 s are drawn 10 s long, and the longest bar 
   assert.equal(lay.total, 20);
   assert.equal(E.listScale(doc, 400), 20);           // 400 px over the longest bar as drawn (20 s)
 });
+
+test('edges and divides: selecting two selects everything between; moved together or stretched from the far edge', async () => {
+  const E = await load();
+  const doc = E.docFrom({ synced: true, lines: [
+    { start: 1, end: 4, text: 'a b c', words: [[1, 'a'], [2, 'b'], [3, 'c']] },
+    { start: 4, end: 6, text: 'd', words: [] },
+    { start: 6, end: 9, text: 'e', words: [] },
+  ] }, 10);
+  const hs = E.handles(doc);
+  assert.deepEqual(hs.map((h) => h.key), ['s:0', 'w:0:1', 'w:0:2', 's:1', 's:2']);
+  const [lo, hi] = E.selectionRange(hs, new Set(['s:1', 'w:0:1']));
+  assert.deepEqual([lo, hi], [1, 3]);                                   // w:0:1 … s:1, with w:0:2 between
+  // moved together by +0.5 (held at s:1)
+  let times = E.rangeTimes(doc, hs, lo, hi, 3, 4.5, false, 10);
+  assert.deepEqual(times, [2.5, 3.5, 4.5]);
+  let d = E.apply(doc, E.timesOp(doc, hs, lo, times), 10);
+  assert.deepEqual(d[0].words.map((w) => w.t), [1, 2.5, 3.5]);
+  assert.equal(d[1].start, 4.5);
+  // can't pass the next edge (s:2 at 6)
+  assert.deepEqual(E.rangeTimes(doc, hs, lo, hi, 3, 99, false, 10).map((x) => +x.toFixed(2)), [3.95, 4.95, 5.95]);
+  // stretched: held at s:1 (4 → 5), from the furthest selected edge w:0:1 (2): ×1.5
+  times = E.rangeTimes(doc, hs, lo, hi, 3, 5, true, 10);
+  assert.deepEqual(times, [2, 3.5, 5]);
+  d = E.apply(doc, E.timesOp(doc, hs, lo, times), 10);
+  assert.equal(d[0].end, 5);
+});

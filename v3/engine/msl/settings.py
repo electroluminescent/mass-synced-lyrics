@@ -56,8 +56,9 @@ GROUPS: tuple[Group, ...] = (
           "searched at once, every result offered).", "find"),
     Group("matching", "Matching", "How sure the app must be that found lyrics belong to the song, and fit this "
           "recording, before using them on its own.", "find"),
-    Group("heard", "Extracting lyrics", "Listening to the song to write down the words sung, each with how sure "
-          "it is of it: the Heard timeline (Extract lyrics in Edit). Runs on the CPU; a GPU only makes it faster.",
+    Group("heard", "Interpreting lyrics", "Listening to the song to write down the words sung, each with how sure "
+          "it is of it: the Interpreted timeline (Interpret Lyrics from audio, in Edit). Runs on the CPU; a GPU only "
+          "makes it faster.",
           "align"),
     Group("align", "Alignment (GPU)", "Timing a version of the lyrics to the song, using the words heard.", "align"),
     Group("edit", "Edit & playback", "The Edit page: timelines, playing, and the copy made of files the player "
@@ -151,14 +152,24 @@ SCHEMA: tuple[Setting, ...] = (
     Setting("heard_device", "heard", "Run on",
             "Automatic uses an NVIDIA GPU when its CUDA libraries can be loaded, and the CPU otherwise.", "choice",
             "auto", LIVE, choices=(("auto", "Automatic"), ("cpu", "CPU"), ("cuda", "NVIDIA GPU"))),
+    Setting("heard_source", "heard", "Listen to",
+            "The vocals alone (separated from the music first, once per song: about a minute on the CPU) hear far "
+            "fewer wrong words and time them more exactly than the whole mix.", "choice", "vocals", LIVE,
+            choices=(("vocals", "The vocals (separated)"), ("mix", "The whole mix"))),
+    Setting("heard_timing", "heard", "Word timing",
+            "How the words heard are placed in time. Whisper's own times often come a little early or late; "
+            "Snap to sung sounds moves each word's start to where a sung sound starts nearby (an onset in the "
+            "vocals). Switching doesn't listen again. Coming next: forced alignment (wav2vec2 / MMS, the most "
+            "exact) and stable-ts.", "choice", "onsets", LIVE,
+            choices=(("onsets", "Snap to sung sounds"), ("whisper", "Whisper's own times"))),
     Setting("heard_language", "heard", "Language",
             "The language sung, as a code (en, ja, es…). Empty: detected from the song.", "text", "", LIVE),
     Setting("heard_hint", "heard", "Hint with the chosen lyrics",
             "Give the recogniser the start of the lyrics chosen in Edit. It hears those words more easily, but "
             "it may also \"hear\" them where they aren't sung.", "bool", False, LIVE),
     Setting("heard_min_confidence", "heard", "Confident from",
-            "Words heard less surely than this are dimmed on the Heard timeline, and options that use the words "
-            "heard (ranking versions, timing them) leave them out. Right-click a heard word to set this so it's "
+            "Words interpreted less surely than this are dimmed on the Interpreted timeline, and options that use them "
+            "(ranking versions, timing them) leave them out. Right-click an interpreted word to set this so it's "
             "included or left out.", "int", 50, LIVE, min=0, max=100, step=1, unit="%"),
 
     # ---------------------------------------------------------------- alignment
@@ -166,7 +177,7 @@ SCHEMA: tuple[Setting, ...] = (
             "Time the lyrics to the song with the GPU (NVIDIA, optional add-on), using the words heard.", "bool",
             False),
     Setting("ai_align_all", "align", "Align every song", "Not only songs whose lyrics are uncertain.", "bool", False),
-    Setting("ai_align_min", "align", "Heard at least",
+    Setting("ai_align_min", "align", "Interpreted at least",
             "Keep the GPU's timing only when this many of the lyric words were heard being sung.", "int", 70,
             min=0, max=100, step=1, unit="%"),
     Setting("ai_align_model", "align", "Speech model", "Larger is more accurate and slower.", "choice", "medium",
@@ -181,9 +192,12 @@ SCHEMA: tuple[Setting, ...] = (
             "close each line is to when it was heard.", "bool", True),
 
     # ---------------------------------------------------------------- edit & playback
-    Setting("show_heard", "edit", "Show the Heard timeline",
-            "The words extracted from the song (Extract lyrics), above Current, brighter the surer.", "bool", True,
+    Setting("show_heard", "edit", "Show the Interpreted timeline",
+            "The words interpreted from the song (Interpret Lyrics from audio), above Current, brighter the surer.", "bool", True,
             LIVE),
+    Setting("space_replays", "edit", "Space plays again from the start of the last play",
+            "Swap Space and Ctrl+Space: Space plays again from where playback last started, and Ctrl+Space plays and "
+            "pauses. Also in the timelines' right-click menu.", "bool", False, LIVE),
     Setting("view_seconds", "edit", "Close-up width",
             "How many seconds the scrolling close-up of the waveform shows.", "int", 8, LIVE, min=3, max=30,
             step=1, unit="s"),

@@ -1,5 +1,42 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.5
+- **Interpret Lyrics from audio no longer hangs on "Starting…".** On Windows, a library loading its DLL (numpy's OpenBLAS)
+  waited for the engine's standard input, which another thread was reading: the engine now reads its requests from
+  a private copy and points standard input at NUL. The build's end-to-end check now interprets lyrics too.
+- **Progress while extracting:** a progress bar and what it's doing (separating the vocals, downloading the model in
+  MB, listening %, words so far), the words appearing on the Interpreted timeline as they are recognised, and every step in
+  Activity and the header.
+- **Mix / Vocals** in Edit: the vocals are separated from the music (MDX-Net Kim_Vocal_2 with ONNX Runtime, on the
+  CPU; the 66 MB model is downloaded once), kept per song, played, and drawn (purple waveform).
+- **Interpreting listens to the vocals** by default (Configuration ▸ Interpreting lyrics ▸ *Listen to*).
+- **Word timing** (Configuration ▸ Extracting lyrics), switchable without listening again: *Snap to sung sounds*
+  (default: each word's start moved to the nearest onset in the vocals) or *Whisper's own times*.
+- The word (or bar) playing is highlighted on the timelines too; when a word or line starts it flashes bright and
+  eases back over its length (on the timelines and in the list).
+- Timelines sit closer together.
+- **Interpreted** (was Heard) for the timeline and the button, now **Interpret Lyrics from audio**, with an ear icon.
+  Every timeline's name has its icon: Interpreted (ear), Current (disc), lyric files (file), Edited (pencil).
+- The list's header is a bright button in the colour of the timeline it shows: **Edited** (to edit), or, from its
+  menu, any other timeline to look at (view only; the one shown is bold on the timelines). *Start Edited from*
+  (same menu, or a timeline's right-click menu) picks the version Edited starts from; the version buttons are gone.
+- No descriptions written on the interface (on empty timelines, under the list, in the player, in placeholders):
+  they're in tooltips. The file format is no longer shown beside the song (it's in the title's tooltip).
+- What Interpret Lyrics from audio is doing (progress bar and text) sits under its button, so more buttons can go
+  beside it.
+- With Vocals selected, both waveforms show the vocals (checked by the build's end-to-end check).
+- The Edited list draws bars at the close-up's scale; a line longer than the list is squeezed to fit it and marked
+  with its real length (before, the longest line set the scale for all).
+- **Space / Ctrl+Space can be swapped** (Space plays again from where playback last started; Ctrl+Space plays and
+  pauses): in Configuration ▸ Edit & playback, and in the new *Controls* section of the menu you get by
+  right-clicking anywhere on the timelines.
+- Engine fix for checks: the copy started by the build's checks has its own profile, so a copy you have open isn't
+  brought to the front instead.
+- The Edited list: **Ctrl+click** edges and divides to select them (two selected: everything between);
+  **drag** a selected one to move them all, **Ctrl+drag** to stretch them from the selected edge furthest away;
+  **drag across a bar** (from a word, not its edge) to draw a box that selects the edges and divides in it;
+  click elsewhere to let go. Each move is one Undo step.
+
 ## 3.0.0-alpha.4
 - **Starts properly, and fast.** `MassSyncedLyrics3.exe` is now a small launcher: the app is set up on this
   computer once per build (a progress window shows it), then starts in about a second. Before, the portable .exe

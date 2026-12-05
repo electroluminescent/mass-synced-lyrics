@@ -30,7 +30,7 @@ export function defaultChoice(cands) {
   return pick ? pick.key : null;
 }
 
-/** The timelines, top to bottom: Heard, Current (in the file), each lyric file beside it, Edited. */
+/** The timelines, top to bottom: Interpreted, Current (in the file), each lyric file beside it, Edited. */
 export function buildLanes(open, settings, choice, edited = null) {
   const lanes = [];
   if (!open) return lanes;
@@ -38,31 +38,32 @@ export function buildLanes(open, settings, choice, edited = null) {
   if (settings.show_heard !== false) {
     const h = open.heard || { status: 'none', words: [] };
     const minConf = (settings.heard_min_confidence ?? 50) / 100;
-    lanes.push({ key: 'heard', label: 'Heard', color: LANE_COLORS.heard, status: h.status === 'unavailable' ? 'planned' : 'live',
+    lanes.push({ key: 'heard', label: 'Interpreted', icon: 'ear', color: LANE_COLORS.heard, status: h.status === 'unavailable' ? 'planned' : 'live',
       heard: true, minConf,
-      note: h.status === 'ready' ? (h.words.length ? '' : 'No words heard') : h.status === 'unavailable'
-        ? 'Extracting lyrics isn\'t available: ' + (h.why || '') : 'Not extracted yet: press Extract lyrics',
-      title: h.status === 'ready' ? `Words extracted from the song (${h.model}, ${String(h.device || '').toUpperCase()}${h.language ? ', ' + h.language : ''}), ` +
+      note: h.status === 'partial' ? (h.words.length ? '' : 'Listening…') : h.status === 'ready' ? (h.words.length ? '' : 'No words interpreted') : h.status === 'unavailable'
+        ? 'Interpreting lyrics isn\'t available: ' + (h.why || '') : 'Not interpreted yet: press Interpret Lyrics from audio',
+      title: h.status === 'ready' ? `Words interpreted from the ${h.source === 'mix' ? 'whole mix' : 'vocals'} (${h.model}, ${String(h.device || '').toUpperCase()}${h.language ? ', ' + h.language : ''}; ` +
+        `timing: ${h.timing === 'onsets' ? 'snapped to sung sounds' : 'Whisper'}), ` +
         `brighter the surer. Dimmed: below ${Math.round(minConf * 100)}% (Confident from).\nRight-click a word to include or leave it out.` : '',
       bars: (h.words || []).map((w) => ({ start: w[0], end: Math.max(w[1], w[0] + 0.05), text: w[2], words: [], conf: w[3] ?? 1 })) });
   }
   const embedded = cands.filter((c) => c.source === 'embedded');
   if (!embedded.length) {
-    lanes.push({ key: 'current', label: 'Current', color: LANE_COLORS.current, status: 'live', bars: [],
+    lanes.push({ key: 'current', label: 'Current', icon: 'disc', color: LANE_COLORS.current, status: 'live', bars: [],
       note: settings.src_embedded === false ? 'Lyrics in the file: turned off in Configuration' : 'No lyrics in the file' });
   }
-  embedded.forEach((c, i) => lanes.push({ key: c.key, cand: c.key, label: embedded.length > 1 ? `Current ${i + 1}` : 'Current',
+  embedded.forEach((c, i) => lanes.push({ key: c.key, cand: c.key, label: embedded.length > 1 ? `Current ${i + 1}` : 'Current', icon: 'disc',
     color: LANE_COLORS.current, status: 'live', bars: barsOf(c.lines), plain: !c.synced,
     note: c.synced ? '' : 'Plain lyrics in the file: no timing', title: c.detail }));
   let fi = 0;
   for (const c of cands) {
     if (c.source === 'embedded') continue;
     const pal = c.source === 'folder' ? LANE_COLORS.folder : LANE_COLORS.online;
-    lanes.push({ key: c.key, cand: c.key, label: c.label, color: pal[fi++ % pal.length], status: 'live',
+    lanes.push({ key: c.key, cand: c.key, label: c.label, icon: c.source === 'folder' ? 'file' : 'globe', color: pal[fi++ % pal.length], status: 'live',
       bars: barsOf(c.lines), plain: !c.synced, note: c.synced ? '' : 'Plain lyrics: no timing', title: c.detail });
   }
   const chosen = cands.find((c) => c.key === choice);
-  lanes.push({ key: 'edited', label: 'Edited', color: LANE_COLORS.edited, status: 'live', chosen: chosen ? chosen.key : null,
+  lanes.push({ key: 'edited', label: 'Edited', icon: 'pencil', color: LANE_COLORS.edited, status: 'live', chosen: chosen ? chosen.key : null,
     editable: !!(chosen && chosen.synced), bars: chosen ? barsOf(edited || chosen.lines) : [],
     note: chosen ? (chosen.synced ? '' : 'The chosen version has no timing') : 'No lyrics to edit yet',
     title: chosen ? `Your edits to ${chosen.label}.\nDrag a bar's start or a word mark to move it (the words it meets are pushed along).\nRight-click: insert a word there, insert a bar after, delete.` : '' });

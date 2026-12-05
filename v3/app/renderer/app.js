@@ -68,6 +68,8 @@ class App {
     else if (name === 'settings') this.settingsChanged(d);
     else if (name === 'audio') this.edit.audioProgress(d);
     else if (name === 'heard') this.edit.heardEvent(d);
+    else if (name === 'vocals') this.edit.vocalsEvent(d);
+    else if (name === 'activity') this.activity(d.text || '');
   }
 
   activity(text) { $('#activity').textContent = text; }

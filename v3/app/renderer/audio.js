@@ -36,6 +36,24 @@ export class AudioPlayer {
     return this.duration;
   }
 
+  /** Decode without switching to it (the vocals, while the mix plays). */
+  async decode(arrayBuffer) {
+    this._ensure();
+    return this.ctx.decodeAudioData(arrayBuffer);
+  }
+
+  /** Switch to another decoded buffer of the same song (mix ↔ vocals), at the same place, still playing if it was. */
+  use(buffer) {
+    const was = this.playing;
+    const t = this.position();
+    this._kill();
+    this.playing = false;
+    this.buffer = buffer;
+    this.duration = buffer.duration;
+    this.offset = Math.min(t, buffer.duration);
+    if (was) this.play();
+  }
+
   unload(duration = 0) {
     this.stop();
     this.buffer = null;

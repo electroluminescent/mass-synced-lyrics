@@ -20,6 +20,8 @@ const P = {
   drop: '<path d="M12 3.5v11"/><path d="M7.5 10L12 14.5 16.5 10"/><path d="M4 15v3.5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V15"/>',
   long: '<path d="M3 12c1.5-2.5 3-2.5 4.5 0s3 2.5 4.5 0 3-2.5 4.5 0"/><path d="M18 9l3 3-3 3"/>',
   chevron: '<path d="M9.5 6l6 6-6 6"/>',
+  ear: '<path d="M6.5 9.5a5.5 5.5 0 0 1 11 0c0 3.2-2.4 4.2-3.3 5.8-.7 1.2-.6 2.4-1.3 3.4a2.8 2.8 0 0 1-4.9-.4"/><path d="M9.5 10a2.5 2.5 0 0 1 5 0c0 1.4-1.1 1.9-1.7 2.8"/>',
+  globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.2-3.6-8.5S9.6 5.8 12 3.5z"/>',
   disc: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.5"/>',
   warn: '<path d="M12 4l9 15.5H3z"/><path d="M12 10v4"/><path d="M12 17v.01"/>',
   error: '<circle cx="12" cy="12" r="8.5"/><path d="M9 9l6 6M15 9l-6 6"/>',
@@ -45,6 +47,13 @@ export function icon(name, size = 16, cls = '') {
   s.setAttribute('class', ('icon ' + cls).trim());
   s.innerHTML = P[name] || '';
   return s;
+}
+
+/** An icon as an image source, in one colour (for canvases). */
+export function iconSrc(name, color, size = 16) {
+  const svg = `<svg xmlns="${NS}" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="${color}" ` +
+    `stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${(P[name] || '').replace(/currentColor/g, color)}</svg>`;
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
 
 /** Set a button's (or any element's) content to an icon and a label. */
