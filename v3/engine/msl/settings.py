@@ -56,8 +56,10 @@ GROUPS: tuple[Group, ...] = (
           "searched at once, every result offered).", "find"),
     Group("matching", "Matching", "How sure the app must be that found lyrics belong to the song, and fit this "
           "recording, before using them on its own.", "find"),
-    Group("align", "Alignment (GPU)", "Listening to the song to time the lyrics and find where each word is "
-          "sung: the Heard timeline.", "align"),
+    Group("heard", "Extracting lyrics", "Listening to the song to write down the words sung, each with how sure "
+          "it is of it: the Heard timeline (Extract lyrics in Edit). Runs on the CPU; a GPU only makes it faster.",
+          "align"),
+    Group("align", "Alignment (GPU)", "Timing a version of the lyrics to the song, using the words heard.", "align"),
     Group("edit", "Edit & playback", "The Edit page: timelines, playing, and the copy made of files the player "
           "can't play directly (DSD and others).", "edit"),
     Group("tidy", "Clean-up", "Small fixes applied to lyric text before it's written.", "write"),
@@ -80,9 +82,10 @@ SCHEMA: tuple[Setting, ...] = (
             "Which kinds of audio file are taken in. DSD (DSF, DFF) and other formats the player can't decode "
             "itself are played from a copy made on this computer (see Edit & playback).", "multi",
             [c[0] for c in FORMAT_CHOICES], LIVE, choices=FORMAT_CHOICES),
-    Setting("open_on_drop", "add", "Open dropped music in Edit",
-            "Dropping a file or folder on the window takes it in and opens its first song in Edit straight away. "
-            "Off: it's added to the list on Find.", "bool", True, LIVE),
+    Setting("open_on_drop", "add", "Open new music in Edit",
+            "Opening music on Find (Open folder, Open files, a pasted path, or dropping it on Find) starts a new "
+            "song list and opens its first song in Edit. Off: you stay on Find. Dropping music on Edit always "
+            "adds it to the list instead.", "bool", True, LIVE),
 
     # ---------------------------------------------------------------- lyric sources (local)
     Setting("src_embedded", "sources", "Lyrics in the file",
@@ -139,10 +142,29 @@ SCHEMA: tuple[Setting, ...] = (
             "Decode each song to check whether lines start on silence (slower). Songs opened in Edit are always "
             "checked.", "bool", False),
 
+    # ---------------------------------------------------------------- extracting lyrics (Heard)
+    Setting("heard_model", "heard", "Speech model",
+            "Larger hears sung words better and takes longer. Downloaded the first time it's used: tiny 75 MB, "
+            "base 145 MB, small 485 MB, medium 1.5 GB, large v3 turbo 1.6 GB.", "choice", "small", LIVE,
+            choices=(("tiny", "Tiny"), ("base", "Base"), ("small", "Small"), ("medium", "Medium"),
+                     ("large-v3-turbo", "Large v3 turbo"))),
+    Setting("heard_device", "heard", "Run on",
+            "Automatic uses an NVIDIA GPU when its CUDA libraries can be loaded, and the CPU otherwise.", "choice",
+            "auto", LIVE, choices=(("auto", "Automatic"), ("cpu", "CPU"), ("cuda", "NVIDIA GPU"))),
+    Setting("heard_language", "heard", "Language",
+            "The language sung, as a code (en, ja, es…). Empty: detected from the song.", "text", "", LIVE),
+    Setting("heard_hint", "heard", "Hint with the chosen lyrics",
+            "Give the recogniser the start of the lyrics chosen in Edit. It hears those words more easily, but "
+            "it may also \"hear\" them where they aren't sung.", "bool", False, LIVE),
+    Setting("heard_min_confidence", "heard", "Confident from",
+            "Words heard less surely than this are dimmed on the Heard timeline, and options that use the words "
+            "heard (ranking versions, timing them) leave them out. Right-click a heard word to set this so it's "
+            "included or left out.", "int", 50, LIVE, min=0, max=100, step=1, unit="%"),
+
     # ---------------------------------------------------------------- alignment
     Setting("ai_align", "align", "Align on the GPU",
-            "Listen to the song (NVIDIA GPU, optional add-on) to time the lyrics and fill the Heard timeline "
-            "with the words it hears.", "bool", False),
+            "Time the lyrics to the song with the GPU (NVIDIA, optional add-on), using the words heard.", "bool",
+            False),
     Setting("ai_align_all", "align", "Align every song", "Not only songs whose lyrics are uncertain.", "bool", False),
     Setting("ai_align_min", "align", "Heard at least",
             "Keep the GPU's timing only when this many of the lyric words were heard being sung.", "int", 70,
@@ -160,7 +182,7 @@ SCHEMA: tuple[Setting, ...] = (
 
     # ---------------------------------------------------------------- edit & playback
     Setting("show_heard", "edit", "Show the Heard timeline",
-            "The words identified in the song, above Current. Empty until alignment is connected.", "bool", True,
+            "The words extracted from the song (Extract lyrics), above Current, brighter the surer.", "bool", True,
             LIVE),
     Setting("view_seconds", "edit", "Close-up width",
             "How many seconds the scrolling close-up of the waveform shows.", "int", 8, LIVE, min=3, max=30,
@@ -196,8 +218,10 @@ SCHEMA: tuple[Setting, ...] = (
             "bool", True),
 
     # ---------------------------------------------------------------- sessions
-    Setting("session_restore", "sessions", "On start", "Reopen the last list of songs.", "choice", "ask",
-            choices=(("ask", "Ask"), ("load", "Reopen"), ("fresh", "Start empty"))),
+    Setting("session_restore", "sessions", "On start",
+            "Reopen the song list and the song you were editing, where you left off (until you open new music on "
+            "Find).", "choice", "load", LIVE,
+            choices=(("load", "Reopen where I left off"), ("ask", "Ask"), ("fresh", "Start empty"))),
 
     # ---------------------------------------------------------------- app
     Setting("theme", "app", "Theme", "Light or dark.", "choice", "light", LIVE,
@@ -211,7 +235,7 @@ SCHEMA: tuple[Setting, ...] = (
 
 BY_KEY = {s.key: s for s in SCHEMA}
 # window-only state kept with the settings (not shown in Configuration)
-UI_STATE_DEFAULTS = {"split": 0, "last_folder": "", "tab": "find", "last_track": ""}
+UI_STATE_DEFAULTS = {"split": 0, "last_folder": "", "tab": "find", "last_track": "", "last_pos": 0.0}
 
 
 def settings_path() -> str:

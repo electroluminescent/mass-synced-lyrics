@@ -4,7 +4,7 @@
 // Each timeline (lane) is a row of bars, one per lyric line, with marks where words start.
 
 import { fmtClock, showTip, hideTip } from './ui.js';
-import { barAt, tickStep } from './model.js';
+import { barAt, heardAlpha, tickStep } from './model.js';
 
 const BG = '#1d1f24', WAVE = '#59606e', WAVE_PLAYED = '#8b93a3', PLAYHEAD = '#ff4d4d', LAST_STOP = '#4cc2ff';
 const RULER = '#9aa0aa', GRID = 'rgba(255,255,255,0.06)', TEXT = '#0d1117', LABEL = '#c9ced6';
@@ -15,12 +15,13 @@ const GEO = {
 };
 
 export class Timeline {
-  constructor(mode, { onSeek, onScrub, onLane, edit } = {}) {
+  constructor(mode, { onSeek, onScrub, onLane, edit, laneMenu } = {}) {
     this.mode = mode;
     this.g = GEO[mode];
     this.onSeek = onSeek || (() => {});
     this.onScrub = onScrub || (() => {});
     this.onLane = onLane || (() => {});
+    this.laneMenu = laneMenu || null;   // (lane, bar, t, event): right-click on a lane that isn't editable
     this.edit = edit || null;   // { begin(hit), move(hit, t), end(hit), menu(at, event) } for the editable lane (close-up)
     this.el = document.createElement('div');
     this.el.className = `timeline ${mode}`;
@@ -153,13 +154,17 @@ export class Timeline {
   }
 
   context(e) {
-    if (!this.edit) return;
     const lane = this.laneAtY(e.offsetY);
-    if (!lane || !lane.editable) return;
-    e.preventDefault();
+    if (!lane) return;
     const t = this.clamp(this.xt(e.offsetX, this.pos || 0));
     const b = barAt(lane.bars, t);
-    this.edit.menu({ i: b ? b.line : null, t }, e);
+    if (lane.editable && this.edit && this.mode === 'zoom') {
+      e.preventDefault();
+      this.edit.menu({ i: b ? b.line : null, t }, e);
+    } else if (this.laneMenu) {
+      e.preventDefault();
+      this.laneMenu(lane, b, t, e);
+    }
   }
 
   clamp(t) { return Math.max(0, Math.min(this.model.duration || 0, t)); }
@@ -176,7 +181,8 @@ export class Timeline {
     const lane = this.laneAtY(e.offsetY);
     if (!lane || t < 0) { hideTip(); return; }
     const b = barAt(lane.bars, t);
-    const text = b ? `“${b.text}”` : (lane.note || (lane.bars.length ? '(between lines)' : ''));
+    let text = b ? `“${b.text}”` : (lane.note || (lane.bars.length ? '(between lines)' : ''));
+    if (b && lane.heard) text += `  ·  ${Math.round(b.conf * 100)}% sure` + (b.conf < lane.minConf ? ' (below Confident from)' : '');
     showTip(`${lane.label} · ${fmtClock(t)}\n${text}`, e.clientX, e.clientY);
   }
 
@@ -296,6 +302,19 @@ export class Timeline {
         if (b.end < a || b.start > a + s) continue;
         const x0 = this.tx(b.start, pos), x1 = this.tx(b.end, pos);
         const bw = Math.max(1, x1 - x0 - 1);
+        if (l.heard) {                                     // a heard word: brighter the surer
+          x.globalAlpha = heardAlpha(b.conf, l.minConf);
+          x.fillStyle = l.color;
+          x.fillRect(x0, y, bw, g.lane);
+          x.globalAlpha = 1;
+          if (bw > 14) {
+            x.fillStyle = b.conf < l.minConf ? '#8a8f99' : TEXT;
+            x.save(); x.beginPath(); x.rect(x0 + 1, y, bw - 2, g.lane); x.clip();
+            x.fillText(b.text, x0 + 3, y + g.lane / 2 + 0.5);
+            x.restore();
+          }
+          continue;
+        }
         x.globalAlpha = 0.55;
         x.fillStyle = l.color;
         x.fillRect(x0, y, bw, g.lane);

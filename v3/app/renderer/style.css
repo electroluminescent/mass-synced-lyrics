@@ -222,8 +222,8 @@ main { flex: 1 1 auto; min-height: 0; display: flex; }
 .grow-card { flex: 1 1 auto; min-height: 0; display: flex; }
 .lower { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
 .versions { display: flex; flex-wrap: wrap; gap: 6px; }
-.lyrics { flex: 1 1 auto; overflow: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 6px 0; }
-.lyrics .ln { display: flex; align-items: center; gap: 10px; padding: 2px 10px; border-radius: 4px; width: max-content; min-width: 100%; }
+.lyrics { flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; position: relative; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 6px 0; }
+.lyrics .ln { display: flex; align-items: center; gap: 10px; padding: 2px 10px; border-radius: 4px; overflow: hidden; }
 .lyrics .ln.plain { padding: 3px 12px; }
 .lyrics .ln.now { background: var(--now); }
 .lyrics .ts { font: 12px/1.6 var(--mono); color: var(--muted); width: 64px; flex: none; cursor: pointer; }
@@ -236,7 +236,14 @@ main { flex: 1 1 auto; min-height: 0; display: flex; }
   color: var(--c_edited-fg); font: inherit; outline: none; min-width: 0; text-overflow: ellipsis; }
 .lyrics .bar .seg:hover { background: rgba(127,178,255,.25); }
 .lyrics .bar .seg.editing { z-index: 2; background: var(--surface); box-shadow: 0 0 0 2px var(--accent); border-radius: 3px; }
-.lyrics .bar .seg.now { font-weight: 700; }
+.lyrics .bar.playing { box-shadow: 0 0 0 2px #7fb2ff; background: #a9cbff; }
+.lyrics .bar .seg.playing { background: #7fb2ff; color: #0b1a33; font-weight: 700; border-radius: 3px; }
+.lyrics .bar .seg.capped { -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); }
+.lyrics .bar .cap { position: absolute; top: -1px; transform: translateX(-100%); font-size: 10.5px; line-height: 12px; padding: 0 3px;
+  border-radius: 3px; background: var(--c_check-bg); color: var(--c_check-fg); pointer-events: none; white-space: nowrap; z-index: 1; }
+.lyrics .bar .handle { position: absolute; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 3; }
+.lyrics .bar .handle:hover { background: rgba(75,127,209,.35); }
+body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
 .lyrics .bar .seg::placeholder { color: var(--muted); font-style: italic; }
 .lyrics .bar .divide { position: absolute; top: 0; bottom: 0; width: 1px; background: #4b7fd1; pointer-events: none; }
 
@@ -244,3 +251,10 @@ main { flex: 1 1 auto; min-height: 0; display: flex; }
 #drop { position: fixed; inset: 0; background: rgba(0, 95, 184, .18); display: flex; align-items: center; justify-content: center; z-index: 50; pointer-events: none; }
 #drop .box { background: var(--surface); border: 2px dashed var(--accent); border-radius: 14px; padding: 28px 46px; text-align: center; box-shadow: var(--shadow-pop); }
 #drop .what { font-size: 20px; font-weight: 600; }
+
+/* Extract lyrics: the colour of the Heard timeline */
+button.heard-btn { background: #f2a65a; border-color: #d98b3c; color: #2b1600; font-weight: 600; }
+button.heard-btn:hover:not(:disabled) { background: #f5b673; }
+.heard-note { color: #c97a2c; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-theme="dark"] .heard-note { color: #f2a65a; }
+.transport { flex-wrap: wrap; row-gap: 6px; }

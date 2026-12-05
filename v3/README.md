@@ -4,21 +4,29 @@ A new start, built around how **one song** is processed: add it, open it in **Ed
 version of its lyrics on the timeline, choose one. Finding online, aligning on the GPU and writing come back
 on top of this, step by step. Version 2 (`../desktop`, `../src`) stays as it is until 3 does everything it did.
 
-## What works in 3.0.0-alpha.2
+## What works in 3.0.0-alpha.3
 
 **Launch:** `MassSyncedLyrics3.exe` in the project folder (or `v3\run.cmd`, which starts it). It's one portable
 file, rebuilt by `v3\build.ps1` with every update.
 
+**Extract lyrics** (Edit, orange like the Heard timeline): listens to the song (speech recognition on the CPU, or
+an NVIDIA GPU when it can) and puts the words heard on the Heard timeline, brighter the surer. Words below
+*Confident from* (Configuration ▸ Extracting lyrics) are dimmed; right-click a heard word to include it or leave
+it out.
+
 **Editing (Edited):** drag a bar's start or a word mark in the close-up (the words it meets are pushed along).
-In the list below, each line is a bar as long as in the close-up, each word on its own segment: click to type,
-Enter or click elsewhere to keep it, Esc to cancel. Right-click a bar for **Insert word here** (divides it where
+In the list below, the bars are scaled so the longest fits; a word or bar longer than 10 s is drawn 10 s long and
+marked. Each word is on its own segment: click to type, Enter or click elsewhere to keep it, Esc to cancel; drag
+an edge to change a length. The word (or bar) playing is highlighted and followed. Right-click a bar for **Insert word here** (divides it where
 you clicked), **Insert bar after**, Delete word, Delete bar. Undo / Redo (Ctrl+Z, Ctrl+Y), *Start over*. Edits are
 saved per song and per version, as a list of operations.
 
 - **Two pages: Find, then Edit** (Edit was *Review & player*).
-- **Adding music:** *Add folder…*, *Add files…*, or paste a path on Find. **Drop a file or folder anywhere on the
-  window**: it's taken in and its first song opens in Edit as soon as it's read (Configuration ▸ Adding music ▸
-  *Open dropped music in Edit*).
+- **Opening music:** *Open folder…*, *Open files…*, a pasted path, or a file or folder dropped on **Find** starts a
+  new song list and opens its first song in Edit as soon as it's read (Configuration ▸ Adding music ▸ *Open new
+  music in Edit*). Dropped on **Edit**, files and folders are added to the list you have.
+- **Picks up where you left off:** the song list, the song you were editing and the place in it come back on the
+  next start, until you open new music on Find (Configuration ▸ Sessions ▸ *On start*).
 - **Formats:** MP3, FLAC, M4A (AAC, ALAC), Ogg, Opus, WAV, AIFF, WMA, WavPack, APE, Musepack, and **DSD (DSF, DFF)**.
   Tags and embedded lyrics are read from all of them (DSF and DFF carry ID3 tags). What the player can't decode
   itself (DSD and the others) is decoded once into a playback copy in the cache (`%LOCALAPPDATA%\mass-synced-lyrics-3\cache`):
@@ -28,13 +36,13 @@ saved per song and per version, as a list of operations.
   (`Song.lrc`, `Song.en.lrc`), and optionally by title (`01 - Title.lrc`, `Artist - Title.lrc`) or plain `.txt`.
   The personal LRC collection from 2.x is gone.
 - **Edit:** the whole-song overview and a close-up (8 s, scrolling past the needle), each with its timelines:
-  - **Heard**: where the words are identified in the song (top; empty until alignment is connected),
+  - **Heard**: the words extracted from the song, brighter the surer (top),
   - **Current**: the lyrics in the file,
   - one per **lyric file** beside the song,
   - **Edited**: your copy of the version chosen (click a timeline's name or a version button).
   Word times (enhanced LRC, SYLT) are marked inside each bar. The chosen version's lines follow playback below;
   click a line to jump there. A dashed mark stays where playback last stopped; **Backspace** goes back to it.
-  Keys: Space, ← / → (5 s, Shift: 1 s), ↑ / ↓ previous / next song.
+  Keys: Space, Ctrl+Space (again from where playback last started), ← / → (5 s, Shift: 1 s), ↑ / ↓ previous / next song.
 - **Configuration** (a quarter of Find): every setting, grouped by what it's for, with a description. A green
   dot means **connected** (it changes what the app does now); a hollow dot means **not connected yet** (kept, and
   carried over from 2.x, for when that step is built). Search, or show connected ones only. The confidence

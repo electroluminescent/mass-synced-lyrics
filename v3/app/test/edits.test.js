@@ -76,3 +76,15 @@ test('undo and redo per version; replay skips edits that no longer fit', async (
   assert.deepEqual(h.toJSON(), { a: [{ op: 'text', i: 1, text: 'x' }, { op: 'text', i: 1, text: 'y' }] });
   assert.equal(E.replay(E.docFrom(cand, 12), [{ op: 'text', i: 99, text: 'z' }, { op: 'text', i: 0, text: 'ok' }], 12)[0].text, 'ok');
 });
+
+test('the list: parts longer than 10 s are drawn 10 s long, and the longest bar fills the width', async () => {
+  const E = await load();
+  const doc = E.docFrom({ synced: true, lines: [
+    { start: 0, end: 4, text: 'a b', words: [[0, 'a'], [1, 'b']] },
+    { start: 4, end: 30, text: 'long', words: [[4, 'long'], [20, 'tail']] },
+  ] }, 30);
+  const lay = E.rowLayout(doc[1]);
+  assert.deepEqual(lay.segs.map((s) => [s.x, s.len, s.capped]), [[0, 10, true], [10, 10, false]]);
+  assert.equal(lay.total, 20);
+  assert.equal(E.listScale(doc, 400), 20);           // 400 px over the longest bar as drawn (20 s)
+});

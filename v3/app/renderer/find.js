@@ -19,24 +19,25 @@ export class FindPage {
     const a = this.app;
     // ---- Add music
     this.pathIn = el('input', { type: 'text', placeholder: 'Paste a folder or file path, then Enter',
-      onkeydown: (e) => { if (e.key === 'Enter' && this.pathIn.value.trim()) { a.ingest([this.pathIn.value.trim()], false); this.pathIn.value = ''; } } });
+      onkeydown: (e) => { if (e.key === 'Enter' && this.pathIn.value.trim()) { a.openNew([this.pathIn.value.trim()]); this.pathIn.value = ''; } } });
     this.progress = el('div', { class: 'ingest hidden' },
       this.progText = el('div', { class: 'caption' }), this.progBar = el('progress'),
       el('button', { class: 'small', text: 'Stop', onclick: () => window.api.call('ingest.stop') }));
     const drop = el('div', { class: 'dropzone' },
       el('div', { class: 'big', text: 'Drop music here' }),
-      el('div', { class: 'caption', text: 'A file or a folder (with its subfolders). It opens in Edit straight away; change that under Configuration ▸ Adding music.' }));
+      el('div', { class: 'caption', text: 'A file or a folder (with its subfolders): a new song list, with its first song opened in Edit ' +
+        '(Configuration ▸ Adding music). To add songs to the list you have, drop them on Edit.' }));
     const add = el('section', { class: 'card q-add' },
-      el('h2', { text: 'Add music' }),
+      el('h2', { text: 'Open music' }),
       drop,
       el('div', { class: 'row' },
-        el('button', { class: 'accent', text: 'Add folder…', onclick: async () => {
-          const p = await window.api.pickFolder('Add a folder of music', a.settings._ui.last_folder);
-          if (p) { a.saveUi('last_folder', p); a.ingest([p], false); }
+        el('button', { class: 'accent', text: 'Open folder…', hint: 'A new song list from a folder (and its subfolders)', onclick: async () => {
+          const p = await window.api.pickFolder('Open a folder of music', a.settings._ui.last_folder);
+          if (p) { a.saveUi('last_folder', p); a.openNew([p]); }
         } }),
-        el('button', { text: 'Add files…', onclick: async () => {
-          const ps = await window.api.pickFiles('Add music files', AUDIO_FILTER, true);
-          if (ps.length) a.ingest(ps, false);
+        el('button', { text: 'Open files…', hint: 'A new song list from these files', onclick: async () => {
+          const ps = await window.api.pickFiles('Open music files', AUDIO_FILTER, true);
+          if (ps.length) a.openNew(ps);
         } }),
         this.pathIn),
       this.progress);

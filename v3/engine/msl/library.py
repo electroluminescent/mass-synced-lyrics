@@ -6,6 +6,7 @@ when a song is opened in Edit.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import threading
@@ -42,6 +43,15 @@ class Track:
                 "format": formats.label(self.path), "native": formats.native(self.path),
                 "dsd": formats.ext(self.path) in formats.DSD, "sample_rate": i.sample_rate, "bits": i.bits,
                 "lyrics": self.lyrics, "error": i.error}
+
+
+def track_from_json(row: dict) -> Track:
+    """A song as it was listed last time (from the saved session), without reading the file again."""
+    info = tags.Info(title=row.get("title", "") if row.get("title") != os.path.splitext(row.get("name", ""))[0] else "",
+                     artist=row.get("artist", ""), album=row.get("album", ""), albumartist=row.get("albumartist", ""),
+                     track=row.get("track", ""), duration=float(row.get("duration") or 0),
+                     sample_rate=int(row.get("sample_rate") or 0), bits=int(row.get("bits") or 0))
+    return Track(row["id"], row["path"], info, row.get("lyrics") or {})
 
 
 def _hidden(name: str) -> bool:
@@ -126,3 +136,27 @@ class Library:
 
     def rows(self) -> list[dict]:
         return [self.tracks[i].to_json() for i in self.order if i in self.tracks]
+
+    # the list is kept between runs (session.json), so the app opens where you left off
+    def save(self, path: str) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"rows": self.rows()}, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+
+    def load(self, path: str) -> int:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                rows = json.load(fh).get("rows") or []
+        except (OSError, ValueError, AttributeError):
+            return 0
+        n = 0
+        for r in rows:
+            try:
+                if os.path.exists(r["path"]):
+                    self.add(track_from_json(r))
+                    n += 1
+            except (KeyError, TypeError, ValueError):
+                continue
+        return n

@@ -1,6 +1,6 @@
 // The window: header, the Find and Edit pages, drag and drop, keys, and the engine's events.
 
-import { $, errorBox, modalIsOpen } from './ui.js';
+import { $, confirmBox, errorBox, modalIsOpen } from './ui.js';
 import { mergeRows } from './model.js';
 import { FindPage } from './find.js';
 import { EditPage } from './edit.js';
@@ -28,12 +28,27 @@ class App {
     for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('click', () => this.showTab(b.dataset.tab));
     this.setRows(r.rows);
     this.showTab('find');
+    this.resume(r);
     api.on((name, data) => this.event(name, data));
     api.onExit((info) => errorBox('The engine stopped.\n\n' + (info.log || '').slice(-1500)));
+    api.onClosing(() => this.edit.rememberPosition());
     this.dragDrop();
     document.addEventListener('keydown', (e) => this.keydown(e));
     $('#theme').checked = this.settings.theme === 'dark';
     $('#theme').addEventListener('change', (e) => this.setSetting('theme', e.target.checked ? 'dark' : 'light'));
+  }
+
+  async resume(r) {
+    // open where you left off: the song list (kept by the engine) and the song you were editing
+    if (!r.restored) return;
+    if (this.settings.session_restore === 'ask' &&
+        !(await confirmBox(`Reopen the ${r.restored} song${r.restored !== 1 ? 's' : ''} you had open last time?`, { ok: 'Reopen', cancel: 'Start empty' }))) {
+      await this.clearRows();
+      return;
+    }
+    const ui = this.settings._ui || {};
+    const last = this.rows.find((x) => x.id === ui.last_track);
+    if (last) this.edit.load(last.id, { resumeAt: Number(ui.last_pos) || 0 });
   }
 
   // ---------------------------------------------------------------- engine events
@@ -51,6 +66,7 @@ class App {
     } else if (name === 'log') this.find.addLog(d.lines || []);
     else if (name === 'settings') this.settingsChanged(d);
     else if (name === 'audio') this.edit.audioProgress(d);
+    else if (name === 'heard') this.edit.heardEvent(d);
   }
 
   activity(text) { $('#activity').textContent = text; }
@@ -70,10 +86,19 @@ class App {
     this.setRows([]);
   }
 
-  async ingest(paths, open) {
+  /** replace: new music opened on Find starts a new list; otherwise (dropped on Edit) it's added to the list. */
+  async ingest(paths, { open = false, replace = false } = {}) {
     if (!paths.length) return;
     this.openAfterIngest = !!open;
-    await api.call('ingest', { paths, open: !!open });
+    if (replace) this.setRows([]);
+    await api.call('ingest', { paths, open: !!open, replace: !!replace });
+  }
+
+  /** Music opened on Find: a new list, and (unless turned off) its first song opens in Edit. */
+  openNew(paths) {
+    const open = this.settings.open_on_drop !== false;
+    if (open) this.showTab('edit');
+    return this.ingest(paths, { open, replace: true });
   }
 
   // ---------------------------------------------------------------- settings
@@ -130,7 +155,8 @@ class App {
     document.addEventListener('dragenter', (e) => {
       if (!files(e)) return;
       depth++;
-      over.querySelector('.what').textContent = this.settings.open_on_drop !== false ? 'Drop to open in Edit' : 'Drop to add to the list';
+      over.querySelector('.what').textContent = this.tab === 'edit' ? 'Drop to add to the song list'
+        : 'Drop to open as a new song list' + (this.settings.open_on_drop !== false ? ' (first song in Edit)' : '');
       over.classList.remove('hidden');
     });
     document.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) over.classList.add('hidden'); });
@@ -141,9 +167,8 @@ class App {
       over.classList.add('hidden');
       const paths = [...(e.dataTransfer.files || [])].map((f) => api.pathForFile(f)).filter(Boolean);
       if (!paths.length) return;
-      const open = this.settings.open_on_drop !== false;
-      if (open) this.showTab('edit');
-      this.ingest(paths, open);
+      if (this.tab === 'edit') this.ingest(paths, { open: false, replace: false });   // more songs in the list
+      else this.openNew(paths);                                                         // new music: a new list
     });
   }
 

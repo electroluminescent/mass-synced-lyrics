@@ -4,13 +4,16 @@ Methods (params → result):
   app.init                        → version, settings schema and values, sources, song list
   app.quit
   settings.set   {key, value}     → the value as stored               event settings {key: value}
-  ingest         {paths, open}    → {job}                              events ingest, rows
+  ingest         {paths, open, replace} → {job}                        events ingest, rows
+                 (replace: a new list, as when music is opened on Find; else added to the list)
   ingest.stop
   library.rows                    → [row]
   library.remove {ids} / library.clear
   track.open     {id}             → {track, candidates, heard}         (lyrics read now, from the file and beside it)
   audio.copy     {id}             → path of the playback copy (later)  events audio {id, progress}
   edits.save     {id, choice, edits} → saved: your edits to a song, one list of operations per version
+  heard.extract  {id, hint}       → words heard (later)               events heard {id, progress, note}
+  heard.stop
 
 Events: log {lines}, ingest {state, found, read, added, first}, rows {add: [row]}, settings, audio.
 """
@@ -22,7 +25,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import __version__, app_dir, decode, formats, sources
+from . import __version__, app_dir, decode, formats, heard, sources
 from .library import Library, walk
 from .server import Deferred
 from .settings import Store, schema_json
@@ -42,6 +45,8 @@ class Backend:
         self._copy_jobs: dict[str, Deferred] = {}
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tags")
         self._decoder = ThreadPoolExecutor(max_workers=1, thread_name_prefix="decode")
+        self._heard_cancel: threading.Event | None = None
+        self._heard_busy: str | None = None
         self.rpcs = {
             "app.init": self.app_init, "app.quit": self.app_quit, "app.busy": self.app_busy,
             "settings.set": self.settings_set,
@@ -49,9 +54,29 @@ class Backend:
             "library.rows": self.library.rows, "library.remove": self.library_remove,
             "library.clear": self.library_clear,
             "track.open": self.track_open, "audio.copy": self.audio_copy, "edits.save": self.edits_save,
+            "heard.extract": self.heard_extract, "heard.stop": self.heard_stop,
         }
+        self._save_timer = None
+        self.restored = 0
+        if self.store.get("session_restore") != "fresh":
+            self.restored = self.library.load(self.session_path())
         if self.store.migrated:
             self.loop.after(500, self.log, "Settings carried over from Mass Synced Lyrics 2.")
+
+    def session_path(self) -> str:
+        return os.path.join(app_dir(), "session.json")
+
+    def save_session(self) -> None:
+        """Soon: the song list, so the next start opens where you left off."""
+        self.loop.cancel(self._save_timer)
+        self._save_timer = self.loop.after(800, self._save_now)
+
+    def _save_now(self) -> None:
+        self._save_timer = None
+        try:
+            self.library.save(self.session_path())
+        except OSError as e:
+            self.log(f"Couldn't save the song list: {e}")
 
     def rpc(self, method: str):
         return self.rpcs.get(method)
@@ -70,8 +95,8 @@ class Backend:
     def app_init(self) -> dict:
         return {"version": __version__, "schema": schema_json(), "settings": self.store.to_json(),
                 "sources": [{"key": k, "label": lb, "status": st} for k, lb, st in sources.SOURCES],
-                "formats": sorted(formats.EXT_FORMAT), "rows": self.library.rows(),
-                "cache_dir": decode.cache_dir(self.store.get("cache_dir"))}
+                "formats": sorted(formats.EXT_FORMAT), "rows": self.library.rows(), "restored": self.restored,
+                "cache_dir": decode.cache_dir(self.store.get("cache_dir")), "heard": dict(zip(("ok", "why"), heard.available()))}
 
     def app_busy(self) -> dict:
         return {"ingesting": bool(self._ingest_thread and self._ingest_thread.is_alive())}
@@ -81,6 +106,8 @@ class Backend:
         return True
 
     def shutdown(self) -> None:
+        if self._save_timer is not None:
+            self._save_now()
         if self._ingest_cancel:
             self._ingest_cancel.set()
         self._pool.shutdown(wait=False, cancel_futures=True)
@@ -93,13 +120,16 @@ class Backend:
         return v
 
     # ---------------------------------------------------------------- adding music
-    def ingest(self, paths: list[str], open: bool = False) -> dict:  # noqa: A002 (the window's word)
+    def ingest(self, paths: list[str], open: bool = False, replace: bool = False) -> dict:  # noqa: A002
         paths = [p for p in (paths or []) if isinstance(p, str) and p]
         if not paths:
             return {"job": None}
         if self._ingest_thread and self._ingest_thread.is_alive():
             self._ingest_cancel.set()
             self._ingest_thread.join(timeout=2)
+        if replace:
+            self.library.clear()
+            self._pending_rows = []
         self._job += 1
         job = self._job
         cancel = threading.Event()
@@ -155,6 +185,7 @@ class Backend:
             state = "error"
             post(self.log, f"Adding stopped: {type(e).__name__}: {e}")
         post(self._flush_rows)
+        post(self.save_session)
         post(self.event, "ingest", {"job": job, "state": state, "found": found, "read": read, "added": added,
                                     "first": first, "open": open_})
         if state == "done":
@@ -178,10 +209,12 @@ class Backend:
 
     def library_remove(self, ids: list[str]) -> bool:
         self.library.remove(ids or [])
+        self.save_session()
         return True
 
     def library_clear(self) -> bool:
         self.library.clear()
+        self.save_session()
         return True
 
     # ---------------------------------------------------------------- one song
@@ -194,11 +227,63 @@ class Backend:
         opts = self.opts()
         fresh = self.library.read_track(t.path, opts)       # the file may have changed since it was added
         self.library.add(fresh)
+        self.save_session()
         cands = sources.local_candidates(fresh.path, fresh.info, opts)
         row = fresh.to_json()
         return {"track": row, "candidates": [c.to_json() for c in cands],
-                "heard": {"status": "planned", "words": []}, "edits": self._read_edits(fresh.id),
+                "heard": self._heard_state(fresh.path), "edits": self._read_edits(fresh.id),
                 "audio": {"native": row["native"], "path": fresh.path}}
+
+    # ---------------------------------------------------------------- extracting lyrics (Heard)
+    def _heard_state(self, path: str) -> dict:
+        ok, why = heard.available()
+        got = heard.cached(path)
+        return {"status": "ready" if got else ("none" if ok else "unavailable"), "why": why,
+                "words": got["words"] if got else [], "model": got.get("model") if got else "",
+                "device": got.get("device") if got else "", "language": got.get("language") if got else ""}
+
+    def heard_extract(self, id: str, hint: str = "") -> Deferred:  # noqa: A002
+        d = Deferred()
+        t = self.library.get(id)
+        if t is None:
+            d.reject("That song isn't in the list any more.")
+            return d
+        if self._heard_busy:
+            d.reject("Already extracting lyrics from another song: stop that first.")
+            return d
+        opts = self.opts()
+        cancel = threading.Event()
+        self._heard_cancel, self._heard_busy = cancel, id
+        post = self.loop.post
+
+        def work():
+            try:
+                res = heard.extract(t.path, model=opts["heard_model"], device=opts["heard_device"],
+                                    language=opts["heard_language"].strip(), hint=hint if opts["heard_hint"] else "",
+                                    progress=lambda f: post(self.event, "heard", {"id": id, "progress": round(f, 3)}),
+                                    note=lambda n: post(self.event, "heard", {"id": id, "note": n}), cancel=cancel)
+                post(self.log, f"Extracted {len(res['words'])} words from {os.path.basename(t.path)} "
+                               f"({res['model']}, {res['device'].upper()}, {res['seconds']} s).")
+                post(done, True, {**self._heard_state(t.path), "status": "ready", "words": res["words"],
+                                  "model": res["model"], "device": res["device"], "language": res["language"]})
+            except decode.Cancelled:
+                post(done, False, "Stopped.")
+            except Exception as e:
+                post(done, False, f"Couldn't extract the lyrics: {type(e).__name__}: {e}")
+
+        def done(ok, value):
+            self._heard_busy = None
+            self._heard_cancel = None
+            self.event("heard", {"id": id, "state": "done" if ok else "error"})
+            (d.resolve if ok else d.reject)(value)
+
+        threading.Thread(target=work, daemon=True, name="heard").start()
+        return d
+
+    def heard_stop(self) -> bool:
+        if self._heard_cancel:
+            self._heard_cancel.set()
+        return True
 
     # ---------------------------------------------------------------- edits
     # Kept per song as operations on a version (see the window's edits.js), not as changed text: the same

@@ -166,3 +166,29 @@ export class History {
   reset(k) { this.ops[k] = []; this.redo[k] = []; }
   toJSON() { return Object.fromEntries(Object.entries(this.ops).filter(([, v]) => v.length)); }
 }
+
+// ---------------------------------------------------------------- the Edited list's layout
+export const CAP = 10;            // a segment longer than this (s) is drawn this long, and marked
+
+/** A line's segments (its words, or the whole line) with where they're drawn, in seconds of the list's scale. */
+export function rowLayout(line, cap = CAP) {
+  const segs = line.words.length
+    ? line.words.map((w, k) => ({ a: w.t, b: k + 1 < line.words.length ? line.words[k + 1].t : line.end, text: w.text, j: k }))
+    : [{ a: line.start, b: line.end, text: line.text, j: -1 }];
+  let x = 0;
+  for (const s of segs) {
+    s.dur = Math.max(0, s.b - s.a);
+    s.capped = s.dur > cap;
+    s.x = x;
+    s.len = Math.min(s.dur, cap);
+    x += s.len;
+  }
+  return { segs, total: x };
+}
+
+/** Pixels per second so the longest bar (as drawn) fills the width: everything fits, nothing scrolls sideways. */
+export function listScale(doc, width, cap = CAP) {
+  let longest = 1;
+  for (const ln of doc) longest = Math.max(longest, rowLayout(ln, cap).total);
+  return Math.max(1, width) / longest;
+}

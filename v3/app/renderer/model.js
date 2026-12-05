@@ -36,10 +36,15 @@ export function buildLanes(open, settings, choice, edited = null) {
   if (!open) return lanes;
   const cands = open.candidates || [];
   if (settings.show_heard !== false) {
-    const words = (open.heard && open.heard.words) || [];
-    lanes.push({ key: 'heard', label: 'Heard', color: LANE_COLORS.heard, status: open.heard ? open.heard.status : 'planned',
-      note: 'Words identified in the song (GPU alignment): not connected yet',
-      bars: words.map((w) => ({ start: w[0], end: w[1], text: w[2], words: [] })) });
+    const h = open.heard || { status: 'none', words: [] };
+    const minConf = (settings.heard_min_confidence ?? 50) / 100;
+    lanes.push({ key: 'heard', label: 'Heard', color: LANE_COLORS.heard, status: h.status === 'unavailable' ? 'planned' : 'live',
+      heard: true, minConf,
+      note: h.status === 'ready' ? (h.words.length ? '' : 'No words heard') : h.status === 'unavailable'
+        ? 'Extracting lyrics isn\'t available: ' + (h.why || '') : 'Not extracted yet: press Extract lyrics',
+      title: h.status === 'ready' ? `Words extracted from the song (${h.model}, ${String(h.device || '').toUpperCase()}${h.language ? ', ' + h.language : ''}), ` +
+        `brighter the surer. Dimmed: below ${Math.round(minConf * 100)}% (Confident from).\nRight-click a word to include or leave it out.` : '',
+      bars: (h.words || []).map((w) => ({ start: w[0], end: Math.max(w[1], w[0] + 0.05), text: w[2], words: [], conf: w[3] ?? 1 })) });
   }
   const embedded = cands.filter((c) => c.source === 'embedded');
   if (!embedded.length) {
@@ -131,4 +136,10 @@ export function tickStep(span, px) {
   const steps = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
   for (const s of steps) if (px / (span / s) >= 60) return s;
   return 600;
+}
+
+/** How bright a heard word is drawn: by how sure the recogniser was; below the "Confident from" level, dimmed. */
+export function heardAlpha(conf, minConf) {
+  if (conf < minConf) return 0.13;
+  return 0.35 + 0.6 * Math.max(0, Math.min(1, conf));
 }

@@ -58,3 +58,14 @@ test('list helpers and badges', async () => {
   assert.equal(m.lyricsBadge({ embedded: 'synced', folder: 2 }), 'In file ⏱ · 2 files');
   assert.equal(m.tickStep(8, 800), 1);
 });
+
+test('heard words: brighter the surer, dimmed below Confident from', async () => {
+  const m = await load();
+  const lanes = m.buildLanes({ heard: { status: 'ready', words: [[1, 1.4, 'hey', 0.9], [2, 2.2, 'uh', 0.2]], model: 'small' }, candidates: [] },
+    { show_heard: true, heard_min_confidence: 50 }, null);
+  const h = lanes[0];
+  assert.ok(h.heard && h.minConf === 0.5);
+  assert.deepEqual(h.bars.map((b) => b.conf), [0.9, 0.2]);
+  assert.ok(m.heardAlpha(0.9, 0.5) > m.heardAlpha(0.6, 0.5));
+  assert.equal(m.heardAlpha(0.2, 0.5), 0.13);
+});
