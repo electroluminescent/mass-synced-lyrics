@@ -1,0 +1,323 @@
+// A waveform with timelines under it, drawn on a canvas. Two of these on the Edit page:
+//   overview  the whole song;            click or drag to jump
+//   zoom      a few seconds around the needle (fixed in the middle); drag to scrub
+// Each timeline (lane) is a row of bars, one per lyric line, with marks where words start.
+
+import { fmtClock, showTip, hideTip } from './ui.js';
+import { barAt, tickStep } from './model.js';
+
+const BG = '#1d1f24', WAVE = '#59606e', WAVE_PLAYED = '#8b93a3', PLAYHEAD = '#ff4d4d', LAST_STOP = '#4cc2ff';
+const RULER = '#9aa0aa', GRID = 'rgba(255,255,255,0.06)', TEXT = '#0d1117', LABEL = '#c9ced6';
+
+const GEO = {
+  overview: { wave: 54, lane: 13, gap: 3, ruler: 16, font: 10 },
+  zoom: { wave: 96, lane: 24, gap: 4, ruler: 18, font: 12 },
+};
+
+export class Timeline {
+  constructor(mode, { onSeek, onScrub, onLane } = {}) {
+    this.mode = mode;
+    this.g = GEO[mode];
+    this.onSeek = onSeek || (() => {});
+    this.onScrub = onScrub || (() => {});
+    this.onLane = onLane || (() => {});
+    this.el = document.createElement('div');
+    this.el.className = `timeline ${mode}`;
+    this.lbl = document.createElement('canvas');
+    this.lbl.className = 'lbl';
+    this.cv = document.createElement('canvas');
+    this.cv.className = 'main';
+    this.el.append(this.lbl, this.cv);
+    this.model = { duration: 0, peaks: null, lanes: [], peakRate: 100, playing: -1 };
+    this.span = 8;
+    this.bg = null;           // overview: the static part, drawn once per change
+    this.drag = null;
+    this.cv.addEventListener('mousedown', (e) => this.down(e));
+    this.cv.addEventListener('mousemove', (e) => this.hover(e));
+    this.cv.addEventListener('mouseleave', () => hideTip());
+    this.lbl.addEventListener('click', (e) => { const l = this.laneAtY(e.offsetY); if (l) this.onLane(l); });
+    this.lbl.addEventListener('mousemove', (e) => {
+      const l = this.laneAtY(e.offsetY);
+      if (l) showTip(this.laneTip(l), e.clientX, e.clientY); else hideTip();
+    });
+    this.lbl.addEventListener('mouseleave', () => hideTip());
+    window.addEventListener('mousemove', (e) => this.move(e));
+    window.addEventListener('mouseup', () => { if (this.drag) { this.drag = null; this.cv.style.cursor = ''; } });
+    new ResizeObserver(() => this.resize()).observe(this.el);
+  }
+
+  height() { return this.g.wave + this.model.lanes.length * (this.g.lane + this.g.gap) + this.g.ruler + 4; }
+
+  setModel(m) {
+    Object.assign(this.model, m);
+    this.bg = null;
+    this.resize();
+  }
+
+  resize() {
+    const dpr = window.devicePixelRatio || 1;
+    const h = this.height();
+    const w = Math.max(50, this.cv.clientWidth || this.el.clientWidth - 130);
+    for (const [c, cw] of [[this.cv, w], [this.lbl, 128]]) {
+      c.style.height = h + 'px';
+      if (c.width !== Math.round(cw * dpr) || c.height !== Math.round(h * dpr)) {
+        c.width = Math.round(cw * dpr);
+        c.height = Math.round(h * dpr);
+      }
+    }
+    this.w = w; this.h = h; this.dpr = dpr;
+    this.bg = null;
+    this.drawLabels();
+  }
+
+  laneY(i) { return this.g.wave + 2 + i * (this.g.lane + this.g.gap); }
+
+  laneAtY(y) {
+    const i = Math.floor((y - this.g.wave - 2) / (this.g.lane + this.g.gap));
+    return i >= 0 && i < this.model.lanes.length ? this.model.lanes[i] : null;
+  }
+
+  laneTip(l) {
+    const st = l.status === 'planned' ? (l.key === 'edited' ? '\nEditing: not connected yet' : '\nNot connected yet') : '';
+    return [l.label, l.title || '', l.note || '', l.cand ? 'Click: show this version in Edited' : ''].filter(Boolean).join('\n') + st;
+  }
+
+  // ---------------------------------------------------------------- time ↔ x
+  view(pos) {
+    if (this.mode === 'overview') return [0, Math.max(0.001, this.model.duration)];
+    return [pos - this.span / 2, this.span];
+  }
+  tx(t, pos) { const [a, s] = this.view(pos); return ((t - a) / s) * this.w; }
+  xt(x, pos) { const [a, s] = this.view(pos); return a + (x / this.w) * s; }
+
+  // ---------------------------------------------------------------- mouse
+  down(e) {
+    if (e.button !== 0 || !this.model.duration) return;
+    const pos = this.pos || 0;
+    if (this.mode === 'overview') {
+      this.drag = { kind: 'seek' };
+      this.onSeek(this.clamp(this.xt(e.offsetX, pos)));
+    } else {
+      this.drag = { kind: 'scrub', x0: e.clientX, t0: pos, moved: false };
+      this.cv.style.cursor = 'grabbing';
+    }
+    e.preventDefault();
+  }
+
+  move(e) {
+    const d = this.drag;
+    if (!d) return;
+    const r = this.cv.getBoundingClientRect();
+    if (d.kind === 'seek') this.onSeek(this.clamp(this.xt(e.clientX - r.left, this.pos || 0)));
+    else {
+      if (Math.abs(e.clientX - d.x0) > 2) d.moved = true;
+      this.onScrub(this.clamp(d.t0 - ((e.clientX - d.x0) / this.w) * this.span));
+    }
+  }
+
+  clamp(t) { return Math.max(0, Math.min(this.model.duration || 0, t)); }
+
+  hover(e) {
+    if (this.drag) return;
+    const t = this.xt(e.offsetX, this.pos || 0);
+    const lane = this.laneAtY(e.offsetY);
+    if (!lane || t < 0) { hideTip(); return; }
+    const b = barAt(lane.bars, t);
+    const text = b ? `“${b.text}”` : (lane.note || (lane.bars.length ? '(between lines)' : ''));
+    showTip(`${lane.label} · ${fmtClock(t)}\n${text}`, e.clientX, e.clientY);
+  }
+
+  // ---------------------------------------------------------------- drawing
+  drawLabels() {
+    const c = this.lbl, x = c.getContext('2d');
+    x.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    x.fillStyle = BG;
+    x.fillRect(0, 0, 128, this.h);
+    x.font = `${this.g.font}px "Segoe UI", system-ui, sans-serif`;
+    x.textBaseline = 'middle';
+    x.fillStyle = '#6f7682';
+    x.fillText(this.mode === 'overview' ? 'Whole song' : 'Close-up', 8, 12);
+    this.model.lanes.forEach((l, i) => {
+      const y = this.laneY(i), mid = y + this.g.lane / 2;
+      x.fillStyle = l.color;
+      x.fillRect(6, y + 1, 3, this.g.lane - 2);
+      x.fillStyle = l.chosenHere ? '#ffffff' : LABEL;
+      x.font = `${l.chosenHere ? '600 ' : ''}${this.g.font}px "Segoe UI", system-ui, sans-serif`;
+      x.fillText(clip(x, l.label, 100), 14, mid);
+      if (l.status === 'planned') {            // not connected yet: a hollow dot
+        x.strokeStyle = '#8a8f99';
+        x.beginPath(); x.arc(120, mid, 3, 0, Math.PI * 2); x.stroke();
+      }
+    });
+  }
+
+  draw(pos, playing, lastStop) {
+    if (!this.w) return;
+    this.pos = pos;
+    const x = this.cv.getContext('2d');
+    x.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    if (this.mode === 'overview') {
+      if (!this.bg) this.bg = this.renderStatic();
+      x.drawImage(this.bg, 0, 0, this.w, this.h);
+      // played part of the waveform, a little brighter
+      const px = this.tx(pos, pos);
+      x.save();
+      x.beginPath(); x.rect(0, 0, px, this.g.wave); x.clip();
+      this.drawWave(x, pos, WAVE_PLAYED);
+      x.restore();
+      this.drawPlaying(x, pos);
+    } else {
+      x.fillStyle = BG;
+      x.fillRect(0, 0, this.w, this.h);
+      this.drawGrid(x, pos);
+      this.drawWave(x, pos, WAVE);
+      this.drawLanes(x, pos, true);
+      this.drawRuler(x, pos);
+    }
+    if (lastStop !== null && lastStop !== undefined) this.mark(x, this.tx(lastStop, pos), LAST_STOP, true);
+    this.mark(x, this.tx(pos, pos), PLAYHEAD, false);
+  }
+
+  renderStatic() {
+    const off = document.createElement('canvas');
+    off.width = Math.round(this.w * this.dpr);
+    off.height = Math.round(this.h * this.dpr);
+    const x = off.getContext('2d');
+    x.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    x.fillStyle = BG;
+    x.fillRect(0, 0, this.w, this.h);
+    this.drawGrid(x, 0);
+    this.drawWave(x, 0, WAVE);
+    this.drawLanes(x, 0, false);
+    this.drawRuler(x, 0);
+    return off;
+  }
+
+  drawGrid(x, pos) {
+    const [a, s] = this.view(pos);
+    const step = tickStep(s, this.w);
+    x.fillStyle = GRID;
+    for (let t = Math.ceil(a / step) * step; t < a + s; t += step) x.fillRect(Math.round(this.tx(t, pos)), 0, 1, this.h - this.g.ruler);
+  }
+
+  drawWave(x, pos, color) {
+    const p = this.model.peaks;
+    const mid = this.g.wave / 2 + 2, amp = this.g.wave / 2 - 4;
+    x.fillStyle = color;
+    if (!p || !p.length) {
+      x.fillRect(0, mid, this.w, 1);
+      return;
+    }
+    const rate = this.model.peakRate;
+    const [a, s] = this.view(pos);
+    const perPx = (s * rate) / this.w;
+    for (let px = 0; px < this.w; px++) {
+      const i0 = Math.floor((a + (px / this.w) * s) * rate);
+      const i1 = Math.max(i0 + 1, Math.floor(i0 + perPx));
+      if (i1 <= 0 || i0 >= p.length) continue;
+      let m = 0;
+      for (let i = Math.max(0, i0); i < Math.min(p.length, i1); i++) if (p[i] > m) m = p[i];
+      const hgt = Math.max(1, (m / 255) * amp);
+      x.fillRect(px, mid - hgt, 1, hgt * 2);
+    }
+  }
+
+  drawLanes(x, pos, detail) {
+    const [a, s] = this.view(pos);
+    const g = this.g;
+    x.font = `${g.font}px "Segoe UI", system-ui, sans-serif`;
+    x.textBaseline = 'middle';
+    this.model.lanes.forEach((l, i) => {
+      const y = this.laneY(i);
+      x.fillStyle = 'rgba(255,255,255,0.03)';
+      x.fillRect(0, y, this.w, g.lane);
+      if (!l.bars.length) {
+        if (l.status === 'planned' && l.key === 'heard') hatch(x, 0, y, this.w, g.lane);
+        if (l.note) {
+          x.fillStyle = '#7d838d';
+          x.fillText(l.note, 8 + (detail ? 0 : 0), y + g.lane / 2);
+        }
+        return;
+      }
+      for (const b of l.bars) {
+        if (b.end < a || b.start > a + s) continue;
+        const x0 = this.tx(b.start, pos), x1 = this.tx(b.end, pos);
+        const bw = Math.max(1, x1 - x0 - 1);
+        x.globalAlpha = 0.55;
+        x.fillStyle = l.color;
+        x.fillRect(x0, y, bw, g.lane);
+        x.globalAlpha = 1;
+        x.fillStyle = l.color;
+        x.fillRect(x0, y, Math.min(2, bw), g.lane);          // where the line starts
+        if (detail) {
+          for (const w of b.words) {                         // where each word starts
+            const wx = this.tx(w.t, pos);
+            if (wx > x0 + 2 && wx < x1) { x.fillStyle = 'rgba(13,17,23,0.55)'; x.fillRect(wx, y + g.lane - 6, 1, 6); }
+          }
+        }
+        if (bw > 24) {
+          x.fillStyle = TEXT;
+          x.save();
+          x.beginPath(); x.rect(x0 + 4, y, bw - 6, g.lane); x.clip();
+          x.fillText(b.text, Math.max(x0 + 5, Math.min(5, x1 - 40)), y + g.lane / 2 + 0.5);
+          x.restore();
+        }
+      }
+    });
+  }
+
+  drawPlaying(x, pos) {
+    // the bar playing in each lane, outlined (overview: the static layer doesn't know the position)
+    const g = this.g;
+    this.model.lanes.forEach((l, i) => {
+      const b = barAt(l.bars, pos);
+      if (!b) return;
+      const y = this.laneY(i), x0 = this.tx(b.start, pos), x1 = this.tx(b.end, pos);
+      x.strokeStyle = '#ffffff';
+      x.lineWidth = 1;
+      x.strokeRect(x0 + 0.5, y + 0.5, Math.max(1, x1 - x0 - 1), g.lane - 1);
+    });
+  }
+
+  drawRuler(x, pos) {
+    const [a, s] = this.view(pos);
+    const step = tickStep(s, this.w);
+    const y = this.h - this.g.ruler;
+    x.fillStyle = RULER;
+    x.font = `10px "Segoe UI", system-ui, sans-serif`;
+    x.textBaseline = 'top';
+    for (let t = Math.max(0, Math.ceil(a / step) * step); t < a + s; t += step) {
+      const px = Math.round(this.tx(t, pos));
+      x.fillRect(px, y, 1, 4);
+      x.fillText(step < 1 ? `${fmtClock(Math.floor(t))}.${Math.round((t % 1) * 10)}` : fmtClock(t), px + 3, y + 3);
+    }
+  }
+
+  mark(x, px, color, dashed) {
+    if (!Number.isFinite(px) || px < -2 || px > this.w + 2) return;
+    x.save();
+    x.strokeStyle = color;
+    x.lineWidth = dashed ? 1.5 : 2;
+    if (dashed) x.setLineDash([4, 3]);
+    x.beginPath();
+    x.moveTo(Math.round(px) + 0.5, 0);
+    x.lineTo(Math.round(px) + 0.5, this.h - this.g.ruler);
+    x.stroke();
+    x.restore();
+  }
+}
+
+function hatch(x, x0, y, w, h) {
+  x.save();
+  x.beginPath(); x.rect(x0, y, w, h); x.clip();
+  x.strokeStyle = 'rgba(242,166,90,0.18)';
+  x.lineWidth = 1;
+  for (let i = -h; i < w; i += 8) { x.beginPath(); x.moveTo(x0 + i, y + h); x.lineTo(x0 + i + h, y); x.stroke(); }
+  x.restore();
+}
+
+function clip(x, s, w) {
+  if (x.measureText(s).width <= w) return s;
+  while (s.length > 1 && x.measureText(s + '…').width > w) s = s.slice(0, -1);
+  return s + '…';
+}

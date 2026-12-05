@@ -1,5 +1,7 @@
 # Mass Synced Lyrics
 
+> **Version 3 is being rebuilt in [`v3/`](v3/README.md)** (alpha: add music, open it in Edit, play its lyrics along). Everything below describes 2.x.
+
 Walks a music folder and adds **time-synced (LRC) lyrics** to each song. It has a desktop app with a review player, plus a command line.
 
 The desktop app is an Electron window (drawing and playback on the GPU, smooth at 60 fps even with tens of thousands of songs listed) with a Python engine behind it that finds, aligns and writes the lyrics. Light and dark themes: switch with **Dark mode** in the header. Hover over any button, switch or field for a short explanation.

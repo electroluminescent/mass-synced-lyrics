@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:">
+  <title>Mass Synced Lyrics</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="header">
+    <img src="icon.png" alt="">
+    <div>
+      <div class="title">Mass Synced Lyrics <span class="v3">3</span></div>
+      <div class="caption" id="subtitle"></div>
+    </div>
+    <div id="activity" class="caption"></div>
+    <label class="switch"><input type="checkbox" id="theme"> Dark</label>
+  </header>
+  <nav id="tabs">
+    <button data-tab="find">Find</button>
+    <button data-tab="edit">Edit</button>
+  </nav>
+  <main></main>
+  <div id="drop" class="hidden"><div class="box"><div class="what">Drop to open in Edit</div><div class="caption">Files or folders</div></div></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

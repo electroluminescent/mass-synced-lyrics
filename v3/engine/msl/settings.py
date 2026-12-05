@@ -1,0 +1,320 @@
+"""Every setting, in one place: what it is for, what it does, and whether it is connected yet.
+
+The window draws the Configuration panel from SCHEMA, so a setting added here shows up there with its
+description. `status` says whether anything uses it yet:
+  live     connected: changing it changes what the app does now
+  planned  kept and shown, so nothing is lost from 2.x, but the step that uses it isn't built yet
+Settings from 2.x are carried over on the first start (same names where the meaning is the same).
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+
+from . import V2_APP_NAME, app_dir
+
+LIVE, PLANNED = "live", "planned"
+
+
+@dataclass(frozen=True)
+class Group:
+    key: str
+    title: str
+    purpose: str            # one line: what this group of settings is for
+    step: str               # the step of the workflow it belongs to: add, find, align, edit, write, app
+
+
+@dataclass(frozen=True)
+class Setting:
+    key: str
+    group: str
+    label: str
+    description: str
+    type: str               # bool | int | float | choice | multi | text | path | secret
+    default: object
+    status: str = PLANNED
+    choices: tuple = ()     # choice / multi: ((value, label), ...)
+    min: float | None = None
+    max: float | None = None
+    step: float | None = None
+    unit: str = ""
+    from_v2: str | None = field(default=None)   # the 2.x name, when it differs
+
+    def to_json(self) -> dict:
+        d = {k: getattr(self, k) for k in ("key", "group", "label", "description", "type", "default", "status",
+                                             "min", "max", "step", "unit")}
+        d["choices"] = [list(c) for c in self.choices]
+        return d
+
+
+GROUPS: tuple[Group, ...] = (
+    Group("add", "Adding music", "Which files are taken in when you add or drop a file or folder.", "add"),
+    Group("sources", "Lyric sources", "Where the versions of a song's lyrics come from. Every version found is a "
+          "timeline of its own in Edit.", "find"),
+    Group("online", "Online lookup", "Searching lyric services for more versions (like Feishin: several services "
+          "searched at once, every result offered).", "find"),
+    Group("matching", "Matching", "How sure the app must be that found lyrics belong to the song, and fit this "
+          "recording, before using them on its own.", "find"),
+    Group("align", "Alignment (GPU)", "Listening to the song to time the lyrics and find where each word is "
+          "sung: the Heard timeline.", "align"),
+    Group("edit", "Edit & playback", "The Edit page: timelines, playing, and the copy made of files the player "
+          "can't play directly (DSD and others).", "edit"),
+    Group("tidy", "Clean-up", "Small fixes applied to lyric text before it's written.", "write"),
+    Group("write", "Writing", "How and where the chosen lyrics are saved.", "write"),
+    Group("sessions", "Sessions", "Picking up where you left off.", "app"),
+    Group("app", "App", "Look and storage.", "app"),
+)
+
+FORMAT_CHOICES = (("mp3", "MP3"), ("flac", "FLAC"), ("m4a", "M4A / MP4 (AAC, ALAC)"), ("ogg", "Ogg Vorbis"),
+                  ("opus", "Opus"), ("wav", "WAV"), ("aiff", "AIFF"), ("wma", "WMA"), ("wv", "WavPack"),
+                  ("ape", "Monkey's Audio"), ("mpc", "Musepack"), ("dsf", "DSD (DSF)"), ("dff", "DSD (DFF)"))
+
+SCHEMA: tuple[Setting, ...] = (
+    # ---------------------------------------------------------------- adding music
+    Setting("include_subfolders", "add", "Include subfolders",
+            "Adding a folder also takes in every folder inside it.", "bool", True, LIVE),
+    Setting("skip_hidden", "add", "Skip hidden files and folders",
+            "Leave out files and folders whose names start with a dot, and system folders.", "bool", True, LIVE),
+    Setting("formats", "add", "Audio formats",
+            "Which kinds of audio file are taken in. DSD (DSF, DFF) and other formats the player can't decode "
+            "itself are played from a copy made on this computer (see Edit & playback).", "multi",
+            [c[0] for c in FORMAT_CHOICES], LIVE, choices=FORMAT_CHOICES),
+    Setting("open_on_drop", "add", "Open dropped music in Edit",
+            "Dropping a file or folder on the window takes it in and opens its first song in Edit straight away. "
+            "Off: it's added to the list on Find.", "bool", True, LIVE),
+
+    # ---------------------------------------------------------------- lyric sources (local)
+    Setting("src_embedded", "sources", "Lyrics in the file",
+            "Read the lyrics stored in the audio file itself (ID3 USLT/SYLT in MP3, DSF, DFF, AIFF and WAV; "
+            "LYRICS in FLAC/Ogg; ©lyr in M4A; APE tags). Shown as the Current timeline.", "bool", True, LIVE,
+            from_v2=None),
+    Setting("src_same_folder", "sources", "Lyric files in the same folder",
+            "Use .lrc files next to the song with the same name (Song.flac → Song.lrc, also Song.en.lrc). "
+            "Each is a version of its own.", "bool", True, LIVE),
+    Setting("same_folder_loose", "sources", "… also by title",
+            "Also use .lrc files in the song's folder whose name contains the song's title (for example "
+            "\"01 - Title.lrc\" or \"Artist - Title.lrc\" for \"Title.flac\").", "bool", True, LIVE),
+    Setting("same_folder_txt", "sources", "… and plain .txt lyrics",
+            "Also use a .txt file with the song's name, as lyrics without timing.", "bool", False, LIVE),
+
+    # ---------------------------------------------------------------- online
+    Setting("online_sources", "online", "Services to search",
+            "Each one is searched at the same time and every result is offered as a version, best match first. "
+            "LRCLIB has the most synced lyrics; NetEase has many Asian songs and word timing; Genius has "
+            "unsynced lyrics only.", "multi", ["lrclib"],
+            choices=(("lrclib", "LRCLIB"), ("netease", "NetEase"), ("simpmusic", "SimpMusic"), ("genius", "Genius"))),
+    Setting("alt_lyrics", "online", "Versions per song",
+            "How many versions to keep for each song, across all services. Each is a timeline in Edit.", "int", 5,
+            min=0, max=20, step=1),
+    Setting("skip_synced_online", "online", "Skip songs that already have synced lyrics",
+            "Don't look online for songs with synced lyrics in the file or beside it.", "bool", True),
+    Setting("use_acoustid", "online", "Identify untagged songs (AcoustID)",
+            "Fingerprint songs whose tags are missing or don't match anything, to find their title and artist.",
+            "bool", True),
+    Setting("acoustid_key", "online", "AcoustID key", "Your own AcoustID application key (optional).",
+            "secret", ""),
+    Setting("fpcalc_path", "online", "fpcalc", "Where fpcalc (Chromaprint) is, if it isn't found by itself.",
+            "path", ""),
+    Setting("requests_per_minute", "online", "Requests per minute",
+            "Upper limit on requests to each service, to stay polite.", "int", 80, min=10, max=300, step=10),
+    Setting("workers", "online", "Songs at the same time", "How many songs are looked up at once.", "int", 6,
+            min=1, max=16, step=1),
+    Setting("retry_misses", "online", "Look again for songs not found before",
+            "Normally a song that wasn't found isn't searched again for a while.", "bool", False),
+    Setting("ignore_cache", "online", "Ignore earlier results",
+            "Look everything up (and align) again instead of reusing what was found before.", "bool", False),
+
+    # ---------------------------------------------------------------- matching
+    Setting("match_threshold", "matching", "Names must match at least",
+            "Lyrics found for a different title or artist below this are not used on their own.", "int", 90,
+            min=0, max=100, step=1, unit="%"),
+    Setting("confident_threshold", "matching", "Confident match",
+            "At or above this match (and the fit below), lyrics can be written without review.", "int", 95,
+            min=0, max=100, step=1, unit="%"),
+    Setting("confident_fit", "matching", "Confident fit",
+            "How well the lyrics must fit the recording (length, lines on silence) to count as confident.",
+            "int", 80, min=0, max=100, step=1, unit="%"),
+    Setting("fit_audio", "matching", "Check lyrics against the audio while finding",
+            "Decode each song to check whether lines start on silence (slower). Songs opened in Edit are always "
+            "checked.", "bool", False),
+
+    # ---------------------------------------------------------------- alignment
+    Setting("ai_align", "align", "Align on the GPU",
+            "Listen to the song (NVIDIA GPU, optional add-on) to time the lyrics and fill the Heard timeline "
+            "with the words it hears.", "bool", False),
+    Setting("ai_align_all", "align", "Align every song", "Not only songs whose lyrics are uncertain.", "bool", False),
+    Setting("ai_align_min", "align", "Heard at least",
+            "Keep the GPU's timing only when this many of the lyric words were heard being sung.", "int", 70,
+            min=0, max=100, step=1, unit="%"),
+    Setting("ai_align_model", "align", "Speech model", "Larger is more accurate and slower.", "choice", "medium",
+            choices=(("small", "Small"), ("medium", "Medium"), ("large-v3", "Large v3"),
+                     ("large-v3-turbo", "Large v3 turbo"))),
+    Setting("sync_words", "align", "Synced to the word",
+            "Write a time for every word (enhanced LRC), not only every line.", "bool", False),
+    Setting("ai_keep_loaded", "align", "Keep the models loaded",
+            "Keep the GPU worker ready between songs (uses GPU memory).", "bool", True),
+    Setting("rank_by_heard", "align", "Rank versions by what was heard",
+            "Order the versions of a song's lyrics by how many of their words were heard being sung, and how "
+            "close each line is to when it was heard.", "bool", True),
+
+    # ---------------------------------------------------------------- edit & playback
+    Setting("show_heard", "edit", "Show the Heard timeline",
+            "The words identified in the song, above Current. Empty until alignment is connected.", "bool", True,
+            LIVE),
+    Setting("view_seconds", "edit", "Close-up width",
+            "How many seconds the scrolling close-up of the waveform shows.", "int", 8, LIVE, min=3, max=30,
+            step=1, unit="s"),
+    Setting("playback_volume", "edit", "Volume", "Player volume.", "int", 80, LIVE, min=0, max=100, step=1,
+            unit="%"),
+    Setting("decode_rate", "edit", "Playback copy: sample rate",
+            "Files the player can't decode itself (DSD, WavPack, APE, WMA, ALAC…) are converted once for "
+            "playing and kept in the cache. DSD is filtered down to this rate. The player plays at your output "
+            "device's rate anyway, so higher rates mostly cost space.", "choice", 44100, LIVE,
+            choices=((44100, "44.1 kHz"), (48000, "48 kHz"), (88200, "88.2 kHz"), (96000, "96 kHz"))),
+    Setting("decode_bits", "edit", "Playback copy: bits", "Sample size of the playback copy.", "choice", 24, LIVE,
+            choices=((16, "16-bit"), (24, "24-bit"))),
+    Setting("checkpoint_seconds", "edit", "Checkpoint length", "Play ± this around a checkpoint.", "float", 1.0,
+            min=0.2, max=10, step=0.1, unit="s"),
+    Setting("loop_checkpoints", "edit", "Loop checkpoints", "Repeat a checkpoint until stopped.", "bool", False),
+    Setting("ripple", "edit", "Ripple changes", "Moving a line moves the lines around it too.", "bool", False),
+
+    # ---------------------------------------------------------------- clean-up
+    Setting("tidy_trim", "tidy", "Trim spaces", "Trim spaces at the start and end of each line.", "bool", False),
+    Setting("tidy_quotes", "tidy", "Straighten quotes", "Straighten smart quotes and similar punctuation.", "bool",
+            False),
+
+    # ---------------------------------------------------------------- writing
+    Setting("output_mode", "write", "Write lyrics", "Into the audio file, or as an .lrc file beside it.",
+            "choice", "embed", choices=(("embed", "Into the file"), ("lrc", ".lrc beside the file"))),
+    Setting("lrc_action", "write", "After writing into the file",
+            "What to do with an .lrc file beside the song once its lyrics are in the file.", "choice", "keep",
+            choices=(("keep", "Keep it"), ("recycle", "Move to the Recycle Bin"), ("delete", "Delete it"))),
+    Setting("restore_mtime", "write", "Keep file dates", "Writing lyrics doesn't change the file's modified date.",
+            "bool", True),
+    Setting("backups", "write", "Keep the old lyrics", "Remember the lyrics each file had, so they can be put back.",
+            "bool", True),
+
+    # ---------------------------------------------------------------- sessions
+    Setting("session_restore", "sessions", "On start", "Reopen the last list of songs.", "choice", "ask",
+            choices=(("ask", "Ask"), ("load", "Reopen"), ("fresh", "Start empty"))),
+
+    # ---------------------------------------------------------------- app
+    Setting("theme", "app", "Theme", "Light or dark.", "choice", "light", LIVE,
+            choices=(("light", "Light"), ("dark", "Dark"))),
+    Setting("cache_max_mb", "app", "Cache size",
+            "Playback copies are removed, oldest first, when the cache grows past this.", "int", 4000, LIVE,
+            min=200, max=100000, step=100, unit="MB"),
+    Setting("cache_dir", "app", "Cache folder", "Where playback copies are kept (empty: the default).", "path", "",
+            LIVE),
+)
+
+BY_KEY = {s.key: s for s in SCHEMA}
+# window-only state kept with the settings (not shown in Configuration)
+UI_STATE_DEFAULTS = {"split": 0, "last_folder": "", "tab": "find", "last_track": ""}
+
+
+def settings_path() -> str:
+    return os.path.join(app_dir(), "settings.json")
+
+
+def coerce(s: Setting, value):
+    """The value as the setting's type, within its range; the default when it can't be."""
+    try:
+        if s.type == "bool":
+            return bool(value)
+        if s.type in ("int", "float"):
+            v = int(round(float(value))) if s.type == "int" else float(value)
+            if s.min is not None:
+                v = max(s.min, v)
+            if s.max is not None:
+                v = min(s.max, v)
+            return int(v) if s.type == "int" else v
+        if s.type == "choice":
+            allowed = [c[0] for c in s.choices]
+            for a in allowed:
+                if a == value or str(a) == str(value):
+                    return a
+            return s.default
+        if s.type == "multi":
+            allowed = [c[0] for c in s.choices]
+            vals = value if isinstance(value, (list, tuple)) else []
+            return [a for a in allowed if a in vals]
+        return "" if value is None else str(value)
+    except (TypeError, ValueError):
+        return s.default
+
+
+class Store:
+    """The settings values, saved as JSON. Unknown keys from older versions are kept but not used."""
+
+    def __init__(self, path: str | None = None):
+        self.path = path or settings_path()
+        self.values: dict = {s.key: s.default for s in SCHEMA}
+        self.ui: dict = dict(UI_STATE_DEFAULTS)
+        self.extra: dict = {}
+        self.migrated = False
+        self.load()
+
+    def load(self) -> None:
+        data = _read_json(self.path)
+        if data is None:
+            data = self._from_v2()
+        for k, v in (data or {}).items():
+            if k in BY_KEY:
+                self.values[k] = coerce(BY_KEY[k], v)
+            elif k == "_ui" and isinstance(v, dict):
+                self.ui.update(v)
+            else:
+                self.extra[k] = v
+
+    def _from_v2(self) -> dict | None:
+        """First start: carry the 2.x settings over (those with the same meaning)."""
+        old = _read_json(os.path.join(app_dir(V2_APP_NAME), "settings.json"))
+        if not old:
+            return None
+        out = {}
+        for s in SCHEMA:
+            name = s.from_v2 or s.key
+            if name in old:
+                out[s.key] = old[name]
+        if "show_alts" in old and "alt_lyrics" in old and not old.get("alt_lyrics"):
+            out["alt_lyrics"] = 5
+        self.migrated = True
+        return out
+
+    def get(self, key: str):
+        return self.values[key] if key in self.values else self.ui.get(key)
+
+    def set(self, key: str, value) -> object:
+        if key in BY_KEY:
+            self.values[key] = coerce(BY_KEY[key], value)
+        elif key in UI_STATE_DEFAULTS:
+            self.ui[key] = value
+        else:
+            raise KeyError(f"no setting {key}")
+        self.save()
+        return self.get(key)
+
+    def to_json(self) -> dict:
+        return {**self.values, "_ui": dict(self.ui)}
+
+    def save(self) -> None:
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({**self.extra, **self.values, "_ui": self.ui}, fh, indent=2)
+        os.replace(tmp, self.path)
+
+
+def schema_json() -> dict:
+    return {"groups": [g.__dict__ for g in GROUPS], "settings": [s.to_json() for s in SCHEMA]}
+
+
+def _read_json(path: str):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None

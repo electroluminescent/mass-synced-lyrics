@@ -17,3 +17,6 @@ desktop/node_modules/
 desktop/test/shots/
 # the window's icons for electron-builder
 !desktop/build/
+
+v3/app/node_modules/
+v3/**/__pycache__/

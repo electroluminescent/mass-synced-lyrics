@@ -1,0 +1,242 @@
+"""What the window can ask of the engine (RPC methods) and the events it gets back.
+
+Methods (params → result):
+  app.init                        → version, settings schema and values, sources, song list
+  app.quit
+  settings.set   {key, value}     → the value as stored               event settings {key: value}
+  ingest         {paths, open}    → {job}                              events ingest, rows
+  ingest.stop
+  library.rows                    → [row]
+  library.remove {ids} / library.clear
+  track.open     {id}             → {track, candidates, heard}         (lyrics read now, from the file and beside it)
+  audio.copy     {id}             → path of the playback copy (later)  events audio {id, progress}
+
+Events: log {lines}, ingest {state, found, read, added, first}, rows {add: [row]}, settings, audio.
+"""
+from __future__ import annotations
+
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from . import __version__, decode, formats, sources
+from .library import Library, walk
+from .server import Deferred
+from .settings import Store, schema_json
+
+
+class Backend:
+    def __init__(self, server, store: Store | None = None):
+        self.server = server
+        self.loop = server.loop
+        self.store = store or Store()
+        self.library = Library()
+        self._ingest_cancel: threading.Event | None = None
+        self._ingest_thread: threading.Thread | None = None
+        self._job = 0
+        self._pending_rows: list[dict] = []
+        self._flush_timer = None
+        self._copy_jobs: dict[str, Deferred] = {}
+        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tags")
+        self._decoder = ThreadPoolExecutor(max_workers=1, thread_name_prefix="decode")
+        self.rpcs = {
+            "app.init": self.app_init, "app.quit": self.app_quit, "app.busy": self.app_busy,
+            "settings.set": self.settings_set,
+            "ingest": self.ingest, "ingest.stop": self.ingest_stop,
+            "library.rows": self.library.rows, "library.remove": self.library_remove,
+            "library.clear": self.library_clear,
+            "track.open": self.track_open, "audio.copy": self.audio_copy,
+        }
+        if self.store.migrated:
+            self.loop.after(500, self.log, "Settings carried over from Mass Synced Lyrics 2.")
+
+    def rpc(self, method: str):
+        return self.rpcs.get(method)
+
+    # ---------------------------------------------------------------- helpers
+    def event(self, name: str, data=None) -> None:
+        self.server.event(name, data)
+
+    def log(self, *lines: str) -> None:
+        self.event("log", {"lines": [time.strftime("%H:%M:%S  ") + ln for ln in lines]})
+
+    def opts(self) -> dict:
+        return dict(self.store.values)
+
+    # ---------------------------------------------------------------- app
+    def app_init(self) -> dict:
+        return {"version": __version__, "schema": schema_json(), "settings": self.store.to_json(),
+                "sources": [{"key": k, "label": lb, "status": st} for k, lb, st in sources.SOURCES],
+                "formats": sorted(formats.EXT_FORMAT), "rows": self.library.rows(),
+                "cache_dir": decode.cache_dir(self.store.get("cache_dir"))}
+
+    def app_busy(self) -> dict:
+        return {"ingesting": bool(self._ingest_thread and self._ingest_thread.is_alive())}
+
+    def app_quit(self) -> bool:
+        self.loop.after(50, self.shutdown)
+        return True
+
+    def shutdown(self) -> None:
+        if self._ingest_cancel:
+            self._ingest_cancel.set()
+        self._pool.shutdown(wait=False, cancel_futures=True)
+        self._decoder.shutdown(wait=False, cancel_futures=True)
+        self.loop.stop()
+
+    def settings_set(self, key: str, value):
+        v = self.store.set(key, value)
+        self.event("settings", {key: v})
+        return v
+
+    # ---------------------------------------------------------------- adding music
+    def ingest(self, paths: list[str], open: bool = False) -> dict:  # noqa: A002 (the window's word)
+        paths = [p for p in (paths or []) if isinstance(p, str) and p]
+        if not paths:
+            return {"job": None}
+        if self._ingest_thread and self._ingest_thread.is_alive():
+            self._ingest_cancel.set()
+            self._ingest_thread.join(timeout=2)
+        self._job += 1
+        job = self._job
+        cancel = threading.Event()
+        self._ingest_cancel = cancel
+        opts = self.opts()
+        self._ingest_thread = threading.Thread(target=self._ingest_worker, args=(job, paths, opts, cancel, open),
+                                               daemon=True, name="ingest")
+        self._ingest_thread.start()
+        return {"job": job}
+
+    def ingest_stop(self) -> bool:
+        if self._ingest_cancel:
+            self._ingest_cancel.set()
+        return True
+
+    def _ingest_worker(self, job: int, paths: list[str], opts: dict, cancel: threading.Event, open_: bool) -> None:
+        post = self.loop.post
+        found = read = added = 0
+        first = None
+        last_note = 0.0
+        post(self.event, "ingest", {"job": job, "state": "running", "found": 0, "read": 0, "paths": paths})
+        try:
+            batch: list = []
+
+            def drain(futs):
+                nonlocal read, added, first
+                for path, fut in futs:
+                    try:
+                        t = fut.result()
+                    except Exception as e:      # one unreadable file doesn't stop the rest
+                        post(self.log, f"Couldn't read {path}: {e}")
+                        continue
+                    read += 1
+                    if self.library.add(t):
+                        added += 1
+                    if first is None:
+                        first = t.id
+                    post(self._queue_row, t.to_json())
+
+            for path, listing in walk(paths, opts, cancel):
+                found += 1
+                batch.append((path, self._pool.submit(self.library.read_track, path, opts, listing)))
+                if len(batch) >= 16:
+                    drain(batch)
+                    batch = []
+                if time.monotonic() - last_note > 0.15:
+                    last_note = time.monotonic()
+                    post(self.event, "ingest", {"job": job, "state": "running", "found": found, "read": read,
+                                                "current": path})
+            drain(batch)
+            state = "stopped" if cancel.is_set() else "done"
+        except Exception as e:
+            state = "error"
+            post(self.log, f"Adding stopped: {type(e).__name__}: {e}")
+        post(self._flush_rows)
+        post(self.event, "ingest", {"job": job, "state": state, "found": found, "read": read, "added": added,
+                                    "first": first, "open": open_})
+        if state == "done":
+            post(self.log, f"Added {added} song{'s' if added != 1 else ''}" +
+                 (f" ({read - added} already in the list)" if read - added else "") +
+                 (" from " + (paths[0] if len(paths) == 1 else f"{len(paths)} places") if paths else "") + ".")
+            if found == 0:
+                post(self.log, "No music found there (see Adding music ▸ Audio formats).")
+
+    def _queue_row(self, row: dict) -> None:
+        self._pending_rows.append(row)
+        if self._flush_timer is None:
+            self._flush_timer = self.loop.after(80, self._flush_rows)
+
+    def _flush_rows(self) -> None:
+        self.loop.cancel(self._flush_timer)
+        self._flush_timer = None
+        if self._pending_rows:
+            rows, self._pending_rows = self._pending_rows, []
+            self.event("rows", {"add": rows})
+
+    def library_remove(self, ids: list[str]) -> bool:
+        self.library.remove(ids or [])
+        return True
+
+    def library_clear(self) -> bool:
+        self.library.clear()
+        return True
+
+    # ---------------------------------------------------------------- one song
+    def track_open(self, id: str) -> dict:  # noqa: A002
+        t = self.library.get(id)
+        if t is None:
+            raise KeyError("That song isn't in the list any more.")
+        if not os.path.exists(t.path):
+            raise FileNotFoundError(f"The file is gone: {t.path}")
+        opts = self.opts()
+        fresh = self.library.read_track(t.path, opts)       # the file may have changed since it was added
+        self.library.add(fresh)
+        cands = sources.local_candidates(fresh.path, fresh.info, opts)
+        row = fresh.to_json()
+        return {"track": row, "candidates": [c.to_json() for c in cands],
+                "heard": {"status": "planned", "words": []},
+                "audio": {"native": row["native"], "path": fresh.path}}
+
+    def audio_copy(self, id: str) -> Deferred:  # noqa: A002
+        """The playback copy (decoded once, kept in the cache): for DSD and formats the window can't play."""
+        t = self.library.get(id)
+        d = Deferred()
+        if t is None:
+            d.reject("That song isn't in the list any more.")
+            return d
+        rate, bits = int(self.store.get("decode_rate")), int(self.store.get("decode_bits"))
+        custom, max_mb = self.store.get("cache_dir"), int(self.store.get("cache_max_mb"))
+        key = f"{id}:{rate}:{bits}"
+        if key in self._copy_jobs:                            # already being made: answer both
+            prev = self._copy_jobs[key]
+            prev._bind_extra = getattr(prev, "_bind_extra", []) + [d]
+            return d
+
+        post = self.loop.post
+
+        def progress(f: float) -> None:
+            post(self.event, "audio", {"id": id, "progress": round(f, 3)})
+
+        def work():
+            try:
+                post(self.event, "audio", {"id": id, "progress": 0.0, "state": "decoding"})
+                t0 = time.monotonic()
+                path = decode.playback_copy(t.path, rate, bits, custom, progress, max_mb=max_mb)
+                secs = time.monotonic() - t0
+                if secs > 1:
+                    post(self.log, f"Playback copy of {os.path.basename(t.path)} made in {secs:.1f} s.")
+                result = (True, path)
+            except Exception as e:
+                result = (False, f"Couldn't decode {os.path.basename(t.path)}: {type(e).__name__}: {e}")
+            post(finish, result)
+
+        def finish(result):
+            job = self._copy_jobs.pop(key, d)
+            for x in [job] + getattr(job, "_bind_extra", []):
+                (x.resolve if result[0] else x.reject)(result[1])
+            post(self.event, "audio", {"id": id, "progress": 1.0, "state": "ready" if result[0] else "error"})
+
+        self._copy_jobs[key] = d
+        self._decoder.submit(work)
+        return d
