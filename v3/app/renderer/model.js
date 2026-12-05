@@ -7,8 +7,8 @@ export const track = (hue) => `oklch(${TRACK_L}% ${TRACK_C} ${hue})`;
 export const LANE_COLORS = {
   heard: track(60),                              // words interpreted from the song
   current: track(95),                            // the lyrics in the file now
-  folder: [track(150), track(178), track(128), track(200)],   // lyric files beside the song (alternating)
-  online: [track(222), track(236)],              // later: online versions
+  folder: [track(145), track(120), track(345), track(25)],    // lyric files beside the song (alternating); no turquoise
+  online: [track(236), track(315)],              // later: online versions
   edited: track(262),                            // what will be written
 };
 

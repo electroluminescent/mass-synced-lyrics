@@ -304,7 +304,7 @@ class Backend:
                                 language=opts["heard_language"].strip(), hint=hint if opts["heard_hint"] else "",
                                 source=opts["heard_source"], timing=opts["heard_timing"], cancel=cancel,
                                 progress=progress, note=lambda n: post(self.event, "heard", {"id": id, "text": n}),
-                                words_cb=lambda w: post(self.event, "heard", {"id": id, "add": w}),
+                                words_cb=lambda w: post(self.event, "heard", {"id": id, "add": w} if w is not None else {"id": id, "reset": True}),
                                 log=lambda m: post(self.log, m))
             post(self.log, f"Interpreted {len(res['words'])} words from {name} ({res['model']}, "
                            f"{res['device'].upper()}, {res['seconds']} s).")

@@ -108,7 +108,11 @@ function createWindow() {
     }
     saveWindowState();
     quitting = true;
-    send('closing');
+    // the page saves where you are first (it may still ask the engine), then the engine stops
+    try {
+      await Promise.race([win.webContents.executeJavaScript('window.__closing ? window.__closing() : true', true),
+        new Promise((r) => setTimeout(r, 2000))]);
+    } catch { /* the page is gone */ }
     await backend.stop();
     win.destroy();
     app.quit();

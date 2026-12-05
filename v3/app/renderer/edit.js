@@ -72,17 +72,17 @@ export class EditPage {
       hint: 'Separate the vocals from the music (on the CPU, about a minute; once per song). Then Vocals plays them, ' +
         'and interpreting listens to them.' }), 'mic', 'Isolate Vocals');
     this.vocalsNote = el('span', { class: 'caption action-note' });
-    this.btnVoc = el('button', { class: 'small seg-btn', onclick: () => this.setSource(true),
-      hint: 'Play only the vocals, separated from the music (the first time for a song, they are separated now: about a minute)' },
-    icon('mic', 14), 'Vocals');
-    this.srcCtl = el('div', { class: 'sl-views src-ctl' }, this.btnMix, this.btnVoc);
+    this.btnVoc = el('button', { class: 'small seg-btn', onclick: () => this.setSource(true), hint: 'Play only the isolated vocals' },
+      icon('mic', 12), 'Vocals');
+    // once the vocals are isolated, this takes the place of Isolate Vocals' note: the only Mix / Vocals switch
+    this.srcCtl = el('div', { class: 'sl-views src-ctl hidden' }, this.btnMix, this.btnVoc);
     this.useVocals = false;
     const transport = el('div', { class: 'row transport' }, this.btnPlay,
       el('button', { class: 'icon', onclick: () => this.toLastStop(), hint: 'Back to where playback last stopped (Backspace)' }, icon('lastStop')),
-      this.time, el('span', { class: 'muted vol-icon' }, icon('volume')), this.vol, this.volLbl, this.srcCtl, this.audioNote,
+      this.time, el('span', { class: 'muted vol-icon' }, icon('volume')), this.vol, this.volLbl, this.audioNote,
       // the song's actions side by side, each with what it's doing underneath
       el('div', { class: 'actions' },
-        el('div', { class: 'action' }, this.btnIso, this.vocalsNote),
+        el('div', { class: 'action' }, this.btnIso, this.vocalsNote, this.srcCtl),
         el('div', { class: 'action' }, this.btnHeard, this.heardNote)));
     hint(this.btnPlay, () => (this.s.space_replays
       ? 'Play / pause (Ctrl+Space) · Space: play again from where playback last started'
@@ -122,7 +122,31 @@ export class EditPage {
       el('div', { class: 'card head' }, el('div', { class: 'row' }, el('div', { class: 'grow' }, this.title, this.sub)), transport, this.cardBar),
       el('div', { class: 'card tl' }, this.ov.el, this.zm.el),
       el('div', { class: 'card grow-card' }, lower));
-    this.el = el('section', { id: 'edit', class: 'page hidden' }, left, right);
+    // the handle between the songs and the rest: drag to resize (remembered), double-click for the usual width
+    const LEFT_W = 330;
+    const fit = (w) => Math.round(Math.max(220, Math.min(w, (this.el.clientWidth || window.innerWidth) - 612)));
+    if (a.settings._ui.split > 0) left.style.width = a.settings._ui.split + 'px';
+    const splitter = el('div', { class: 'splitter', hint: 'Drag to resize the song list · double-click: the usual width' });
+    splitter.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const x0 = e.clientX, w0 = left.getBoundingClientRect().width;
+      document.body.classList.add('col-resizing');
+      splitter.classList.add('on');
+      const move = (ev) => { left.style.width = fit(w0 + ev.clientX - x0) + 'px'; };
+      const up = () => {
+        window.removeEventListener('mousemove', move);
+        window.removeEventListener('mouseup', up);
+        document.body.classList.remove('col-resizing');
+        splitter.classList.remove('on');
+        a.saveUi('split', Math.round(left.getBoundingClientRect().width));
+      };
+      window.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', up);
+    });
+    splitter.addEventListener('dblclick', () => { left.style.width = LEFT_W + 'px'; a.saveUi('split', 0); });
+    this.left = left;
+    this.el = el('section', { id: 'edit', class: 'page hidden' }, left, splitter, right);
   }
 
   setRows(rows) { this.list.setRows(rows); }
@@ -236,9 +260,9 @@ export class EditPage {
     this.btnMix.classList.toggle('on', !this.useVocals);
     this.btnVoc.classList.toggle('on', this.useVocals);
     const v = this.open && this.open.vocals;
-    setIcon(this.btnVoc, 'mic', 'Vocals');
-    this.btnVoc.disabled = !v;
-    hint(this.btnVoc, v ? 'Play only the isolated vocals' : 'Isolate Vocals first');
+    const sw = !!v && !this.vocalsBusy;
+    this.srcCtl.classList.toggle('hidden', !sw);
+    this.vocalsNote.classList.toggle('hidden', sw);
     // the Isolate Vocals button
     this.btnIso.disabled = !this.open || (!!v && !this.vocalsBusy);
     if (this.vocalsBusy) setIcon(this.btnIso, 'stop', 'Stop isolating');
@@ -391,8 +415,8 @@ export class EditPage {
     const l = this.viewedLane();
     if (!l) { this.viewBtn.replaceChildren('Edited'); return; }
     this.viewBtn.style.setProperty('--lane', l.color);
-    this.viewBtn.replaceChildren(icon(l.icon || 'pencil', 16), el('span', { text: l.label }),
-      l.key === 'edited' ? null : el('span', { class: 'ro', text: 'view only' }), icon('chevron', 14, 'dd'));
+    this.viewBtn.replaceChildren(...[icon(l.icon || 'pencil', 16), el('span', { text: l.label }),
+      l.key === 'edited' ? null : el('span', { class: 'ro', text: 'view only' }), icon('chevron', 14, 'dd')].filter(Boolean));
     hint(this.viewBtn, l.key === 'edited'
       ? `Edited: your copy of ${this.chosen() ? this.chosen().label : 'a version'}. Click a bar or word to type, drag an edge, right-click to insert or delete.\nClick to show another timeline here (view only).`
       : `${l.label}: view only. Click to show Edited or another timeline.`);
@@ -496,8 +520,9 @@ export class EditPage {
 
   heardEvent(d) {
     if (!this.open || d.id !== this.open.track.id || !this.heardBusy) return;
-    if (d.add && this.open.heard) {
-      this.open.heard.words.push(...d.add);
+    if ((d.add || d.reset) && this.open.heard) {
+      if (d.reset) this.open.heard.words.length = 0;            // listening again (on the CPU)
+      else this.open.heard.words.push(...d.add);
       if (!this.relaneSoon) {
         this.relaneSoon = setTimeout(() => { this.relaneSoon = null; this.relane(); }, 300);
       }
@@ -1012,7 +1037,7 @@ export class EditPage {
 
   // ---------------------------------------------------------------- playing
   rememberPosition() {
-    if (this.open && this.audio.ready) this.app.saveUi('last_pos', Math.round(this.audio.position() * 100) / 100);
+    if (this.open && this.audio.ready) return this.app.saveUi('last_pos', Math.round(this.audio.position() * 100) / 100);
   }
 
   toggle() {

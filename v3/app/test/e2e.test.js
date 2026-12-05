@@ -301,7 +301,8 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     // ---- Mix / Vocals: the vocals are separated once, then played and drawn
     await page.evaluate(() => { window.__bar = 0; const f = window.app.edit.job.bind(window.app.edit);
       window.app.edit.job = (k, v, c) => { f(k, v, c); if (!document.querySelector('#edit .card-progress').classList.contains('hidden')) window.__bar++; }; });
-    assert.ok(await page.locator('#edit .src-ctl button:has-text("Vocals")').isDisabled(), 'Vocals waits for Isolate Vocals');
+    assert.ok(await page.locator('#edit .src-ctl').isHidden(), 'Mix / Vocals shows once the vocals are isolated');
+    assert.equal(await page.locator('#edit .src-ctl').count(), 1, 'one Mix / Vocals switch');
     await page.click('#edit .vocals-btn');
     await until(page, () => !!window.app.edit.open.vocals && !window.app.edit.vocalsBusy, null, 240000, 'the vocals isolated');
     assert.match(await page.locator('#edit .vocals-btn').innerText(), /Vocals isolated/);
@@ -314,6 +315,33 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
       [a.querySelector('button').getBoundingClientRect().width, a.querySelector('.action-note').getBoundingClientRect().width]));
     assert.equal(widths.length, 2);                                  // Isolate Vocals, Interpret Lyrics from audio
     for (const [b, n] of widths) assert.ok(n <= b + 0.5, JSON.stringify(widths));
+    const headCheck = () => page.evaluate(() => {       // the song's card is never squeezed: buttons and notes show
+      const h = document.querySelector('#edit .card.head'), r = h.getBoundingClientRect();
+      return { clipped: h.scrollHeight > h.clientHeight + 1,
+        out: [...h.querySelectorAll('.action > button, .action-note, .src-ctl')].some((e) => e.getBoundingClientRect().bottom > r.bottom - 2),
+        view: document.querySelector('#edit .view-btn').textContent };
+    });
+    for (const [w, h] of [[1500, 960], [1000, 640]]) {     // roomy, and a small window (the actions wrap)
+      await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h), [w, h]);
+      await page.waitForTimeout(300);
+      const head = await headCheck();
+      assert.ok(!head.clipped && !head.out, `${w}x${h}: ${JSON.stringify(head)}`);
+      assert.ok(!/null|undefined/.test(head.view), head.view);
+      if (SHOTS && w === 1000) await page.screenshot({ path: path.join(SHOTS, '2c-small.png') });
+    }
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1500, 960));
+    // the song list is resized with the handle beside it (and remembered)
+    await page.waitForTimeout(300);
+    const sp = await page.locator('#edit > .splitter').boundingBox();
+    const w0 = (await page.locator('#edit > .left').boundingBox()).width;
+    await page.mouse.move(sp.x + 6, sp.y + 200);
+    await page.mouse.down();
+    await page.mouse.move(sp.x + 50, sp.y + 200, { steps: 4 });
+    await page.mouse.move(sp.x + 86, sp.y + 200, { steps: 4 });
+    await page.mouse.up();
+    const w1 = (await page.locator('#edit > .left').boundingBox()).width;
+    assert.ok(Math.abs(w1 - w0 - 80) < 3, `song list ${w0} → ${w1}`);
+    await until(page, () => window.app.settings._ui.split > 0, null, 5000, 'the song list width remembered');
     // the waveforms are the vocals' own (not the mix's), in both views
     assert.ok(await page.evaluate(() => { const e = window.app.edit;
       return e.zm.model.vocals && e.vocalPeaks.length > 700 && e.zm.model.peaks === e.vocalPeaks && e.ov.model.peaks === e.vocalPeaks
@@ -360,6 +388,8 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     assert.ok(await page.evaluate(() => document.querySelector('.cfg-group[data-group="add"]').classList.contains('collapsed')));
     assert.ok(r.dsd, 'the song being edited');
     assert.ok(Math.abs(r.pos - 1.25) < 0.05, `position ${r.pos}`);
+    const split = await page.evaluate(() => [window.app.settings._ui.split, document.querySelector('#edit > .left').style.width]);
+    assert.ok(split[0] > 330 && split[1] === split[0] + 'px', `song list width kept: ${split}`);
     // dropping on Edit adds to the list (here: the same folder again, so nothing new)
     await page.evaluate((p) => window.app.ingest([p], { open: false, replace: false }), path.join(home, 'Music'));
     await page.waitForTimeout(1500);

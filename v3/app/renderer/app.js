@@ -32,7 +32,7 @@ class App {
     this.resume(r);
     api.on((name, data) => this.event(name, data));
     api.onExit((info) => errorBox('The engine stopped.\n\n' + (info.log || '').slice(-1500)));
-    api.onClosing(() => this.edit.rememberPosition());
+    window.__closing = () => Promise.resolve(this.edit.rememberPosition()).then(() => true, () => true);
     this.dragDrop();
     document.addEventListener('keydown', (e) => this.keydown(e));
     $('#theme').checked = this.settings.theme === 'dark';
@@ -116,7 +116,7 @@ class App {
     this.saveUi('list_view', v);
   }
 
-  saveUi(key, value) { this.settings._ui[key] = value; api.call('settings.set', { key, value }).catch(() => {}); }
+  saveUi(key, value) { this.settings._ui[key] = value; return api.call('settings.set', { key, value }).catch(() => {}); }
 
   settingsChanged(changed) {
     for (const [k, v] of Object.entries(changed)) {

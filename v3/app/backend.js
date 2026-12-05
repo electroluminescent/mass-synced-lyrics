@@ -44,6 +44,7 @@ class Backend {
       env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1', ...env },
     });
     this.proc.stdin.setDefaultEncoding('utf-8');
+    this.proc.stdin.on('error', () => { /* the engine has gone: its exit is reported */ });
     const rl = readline.createInterface({ input: this.proc.stdout, crlfDelay: Infinity });
     rl.on('line', (line) => this._line(line));
     this.proc.stderr.on('data', (d) => {
@@ -76,7 +77,7 @@ class Backend {
   }
 
   call(method, params) {
-    if (this.exited || !this.proc) return Promise.reject(new Error('The backend is not running.'));
+    if (this.exited || !this.proc || this.ending || !this.proc.stdin.writable) return Promise.reject(new Error('The backend is not running.'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -88,6 +89,7 @@ class Backend {
     if (this.exited || !this.proc) return;
     const done = new Promise((r) => this.proc.once('exit', r));
     try { await Promise.race([this.call('app.quit'), new Promise((r) => setTimeout(r, timeoutMs))]); } catch { /* gone */ }
+    this.ending = true;                      // nothing more is written (a late request is refused, not an error)
     try { this.proc.stdin.end(); } catch { /* closed */ }
     await Promise.race([done, new Promise((r) => setTimeout(r, 3000))]);
     if (!this.exited) { try { this.proc.kill(); } catch { /* gone */ } }

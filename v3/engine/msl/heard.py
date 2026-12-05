@@ -231,9 +231,17 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
     say = note or (lambda _t: None)
     prog = progress or (lambda _f, _t=None: None)
     # the job's stages, as parts of one progress bar
-    stages = {"vocals": (0.0, 0.45) if source == "vocals" else (0.0, 0.0),
-              "model": (0.45, 0.5) if source == "vocals" else (0.0, 0.1)}
-    listen0 = stages["model"][1]
+    from . import gpu
+    gpus = gpu.devices() if device in ("auto", "cuda") else 0
+    if device == "cuda" and not gpus and log:
+        log("No NVIDIA GPU was found for listening; using the CPU.")
+    get_gpu = device == "cuda" and gpus > 0 and not gpu.ready()
+    stages, at = {}, 0.0
+    for name, share in (("vocals", 0.45 if source == "vocals" else 0.0), ("gpu", 0.1 if get_gpu else 0.0),
+                        ("model", 0.05 if source == "vocals" else 0.1)):
+        stages[name] = (at, at + share)
+        at += share
+    listen0 = at
 
     audio_path = path
     if source == "vocals":
@@ -249,9 +257,23 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
     audio = load_audio(audio_path)
     duration = len(audio) / SAMPLE_RATE if len(audio) else 0.0
     ons = onsets(audio)
+    if get_gpu:
+        a, b = stages["gpu"]
+        if log:
+            log("Downloading NVIDIA's CUDA libraries for the GPU (once, about 1.2 GB)…")
+        try:
+            gpu.install(note=say, cancel=cancel, progress=lambda f, t: prog(a + (b - a) * f, t))
+        except gpu.Cancelled:
+            raise Cancelled()
+        except Exception as e:
+            if log:
+                log(f"NVIDIA's CUDA libraries couldn't be downloaded ({type(e).__name__}: {str(e)[:160]}); using the CPU.")
     a, b = stages["model"]
     mpath = model_path(model, note=say, cancel=cancel, progress=lambda f, t: prog(a + (b - a) * f, t))
-    devices = ["cuda", "cpu"] if device == "auto" else [device]
+    use_gpu = gpus > 0 and gpu.ready() and device in ("auto", "cuda")
+    devices = ["cuda", "cpu"] if use_gpu else ["cpu"]
+    if use_gpu:
+        gpu.activate()
     last_error = None
     for dev in devices:
         try:
@@ -291,7 +313,9 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
                 with _models_lock:
                     _models.clear()
                 if log:
-                    log(f"The GPU couldn't be used for listening ({type(e).__name__}: {str(e)[:120]}); using the CPU.")
+                    log(f"The GPU couldn't be used for listening ({type(e).__name__}: {str(e)[:160]}); using the CPU.")
+                if words_cb:
+                    words_cb(None)               # start the streamed words again
                 continue
             raise
     raise RuntimeError(str(last_error))

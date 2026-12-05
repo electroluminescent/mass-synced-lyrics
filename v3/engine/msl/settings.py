@@ -151,7 +151,8 @@ SCHEMA: tuple[Setting, ...] = (
                      ("distil-large-v3", "Distil large v3 (English, fast)"), ("large-v3-turbo", "Large v3 turbo"),
                      ("large-v3", "Large v3 (most accurate, slowest)"))),
     Setting("heard_device", "heard", "Run on",
-            "Automatic uses an NVIDIA GPU when its CUDA libraries can be loaded, and the CPU otherwise.", "choice",
+            "NVIDIA GPU: much faster; the first time, NVIDIA's CUDA libraries are downloaded (about 1.2 GB). "
+            "Automatic uses the GPU once they're downloaded, and the CPU otherwise.", "choice",
             "auto", LIVE, choices=(("auto", "Automatic"), ("cpu", "CPU"), ("cuda", "NVIDIA GPU"))),
     Setting("heard_source", "heard", "Listen to",
             "The vocals alone (separated from the music first, once per song: about a minute on the CPU) hear far "

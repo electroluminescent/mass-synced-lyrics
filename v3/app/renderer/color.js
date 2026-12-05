@@ -19,8 +19,13 @@ export function format({ l, c, h, a = 1 }) {
 export function mix(a, b, t) {
   const A = typeof a === 'string' ? parse(a) : a, B = typeof b === 'string' ? parse(b) : b;
   let ha = A.h, hb = B.h;
-  if (A.c < 0.002) ha = hb;
-  if (B.c < 0.002) hb = ha;
+  // a near-grey (like the timelines' background) has no hue worth keeping: the other colour's hue stays, so a
+  // green bar over the blue-grey background darkens to a darker green, not to turquoise
+  const GREY = 0.04;
+  if (A.c < GREY && B.c >= GREY) ha = hb;
+  else if (B.c < GREY && A.c >= GREY) hb = ha;
+  else if (A.c < 0.002) ha = hb;
+  else if (B.c < 0.002) hb = ha;
   let dh = hb - ha;
   if (dh > 180) dh -= 360;
   if (dh < -180) dh += 360;

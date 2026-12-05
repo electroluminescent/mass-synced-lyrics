@@ -1,5 +1,22 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.9
+- **Interpreting on an NVIDIA GPU works:** the first time NVIDIA GPU is chosen, NVIDIA's CUDA libraries (cuBLAS and
+  cuDNN, about 1.2 GB, from NVIDIA's packages on PyPI, checksums checked) are downloaded into the cache, with
+  progress; no more "cublas64_12.dll is not found". Automatic uses the GPU once they're there. If the GPU still
+  can't be used, it carries on on the CPU and says why in Activity. Every model (Tiny … Large v3) was checked to
+  download, load and listen on the GPU.
+- **Mix / Vocals is one small switch under Isolate Vocals**, where its progress was, once the vocals are isolated
+  (the one beside the volume is gone).
+- **The song list can be resized:** drag the handle between it and the rest (double-click: the usual width);
+  remembered.
+- The song's card is never squeezed by the timelines, so both buttons and what they're doing always show; in a short
+  window the right side scrolls instead of squeezing the lyric list away.
+- No turquoise: the timelines' colours skip those hues, and a colour darkened over the timelines' background keeps
+  its hue (it used to drift from green to turquoise). Checked by a test.
+- Closing the app no longer shows "write after end": where you were is saved before the engine stops.
+- The view button no longer reads "Edited null".
+
 ## 3.0.0-alpha.8
 - **Isolate Vocals is its own button**, beside Interpret Lyrics from audio, with its own progress under it. Vocals in
   the Mix / Vocals switch is available once the vocals are isolated; switching no longer starts the separation.
