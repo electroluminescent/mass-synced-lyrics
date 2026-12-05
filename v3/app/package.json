@@ -1,7 +1,7 @@
 {
   "name": "mass-synced-lyrics-3",
   "productName": "Mass Synced Lyrics 3",
-  "version": "3.0.0-alpha.1",
+  "version": "3.0.0-alpha.2",
   "description": "Find, edit and write time-synced lyrics, one song at a time or a whole library.",
   "main": "main.js",
   "author": "electroluminescent",
@@ -9,9 +9,46 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/model.test.js"
+    "test": "node --test test/model.test.js test/edits.test.js",
+    "dist": "electron-builder --win portable --x64 --publish never"
   },
   "devDependencies": {
-    "electron": "^39.0.0"
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.electroluminescent.masssyncedlyrics3",
+    "productName": "Mass Synced Lyrics 3",
+    "directories": {
+      "output": "../dist/electron",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "backend.js",
+      "renderer/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist/msl3-engine",
+        "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "asar": true,
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        "portable"
+      ],
+      "executableName": "MassSyncedLyrics3"
+    },
+    "portable": {
+      "artifactName": "MassSyncedLyrics3-${version}-portable.${ext}"
+    }
   }
 }

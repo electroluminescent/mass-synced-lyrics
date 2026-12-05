@@ -113,7 +113,12 @@ class App {
     const t = e.target;
     const typing = (t instanceof HTMLInputElement && !['checkbox', 'radio', 'range', 'button'].includes(t.type)) ||
       t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
-    if (typing || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (typing) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      if (this.tab === 'edit' && this.edit.ctrlKey(e)) e.preventDefault();
+      return;
+    }
+    if (e.altKey) return;
     if (t.closest && t.closest('.sl-body') && ['ArrowUp', 'ArrowDown', 'Enter', 'Delete'].includes(e.key)) return;
     if (this.tab === 'edit' && this.edit.key(e)) e.preventDefault();
   }

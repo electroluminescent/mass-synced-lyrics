@@ -15,12 +15,13 @@ const GEO = {
 };
 
 export class Timeline {
-  constructor(mode, { onSeek, onScrub, onLane } = {}) {
+  constructor(mode, { onSeek, onScrub, onLane, edit } = {}) {
     this.mode = mode;
     this.g = GEO[mode];
     this.onSeek = onSeek || (() => {});
     this.onScrub = onScrub || (() => {});
     this.onLane = onLane || (() => {});
+    this.edit = edit || null;   // { begin(hit), move(hit, t), end(hit), menu(at, event) } for the editable lane (close-up)
     this.el = document.createElement('div');
     this.el.className = `timeline ${mode}`;
     this.lbl = document.createElement('canvas');
@@ -35,6 +36,7 @@ export class Timeline {
     this.cv.addEventListener('mousedown', (e) => this.down(e));
     this.cv.addEventListener('mousemove', (e) => this.hover(e));
     this.cv.addEventListener('mouseleave', () => hideTip());
+    this.cv.addEventListener('contextmenu', (e) => this.context(e));
     this.lbl.addEventListener('click', (e) => { const l = this.laneAtY(e.offsetY); if (l) this.onLane(l); });
     this.lbl.addEventListener('mousemove', (e) => {
       const l = this.laneAtY(e.offsetY);
@@ -42,7 +44,13 @@ export class Timeline {
     });
     this.lbl.addEventListener('mouseleave', () => hideTip());
     window.addEventListener('mousemove', (e) => this.move(e));
-    window.addEventListener('mouseup', () => { if (this.drag) { this.drag = null; this.cv.style.cursor = ''; } });
+    window.addEventListener('mouseup', () => {
+      const d = this.drag;
+      if (!d) return;
+      this.drag = null;
+      this.cv.style.cursor = '';
+      if (d.kind === 'edit') this.edit.end(d.hit);
+    });
     new ResizeObserver(() => this.resize()).observe(this.el);
   }
 
@@ -94,6 +102,13 @@ export class Timeline {
   down(e) {
     if (e.button !== 0 || !this.model.duration) return;
     const pos = this.pos || 0;
+    const hit = this.editHit(e.offsetX, e.offsetY);
+    if (hit) {
+      this.drag = { kind: 'edit', hit };
+      this.edit.begin(hit);
+      e.preventDefault();
+      return;
+    }
     if (this.mode === 'overview') {
       this.drag = { kind: 'seek' };
       this.onSeek(this.clamp(this.xt(e.offsetX, pos)));
@@ -108,6 +123,7 @@ export class Timeline {
     const d = this.drag;
     if (!d) return;
     const r = this.cv.getBoundingClientRect();
+    if (d.kind === 'edit') { this.edit.move(d.hit, this.clamp(this.xt(e.clientX - r.left, this.pos || 0))); return; }
     if (d.kind === 'seek') this.onSeek(this.clamp(this.xt(e.clientX - r.left, this.pos || 0)));
     else {
       if (Math.abs(e.clientX - d.x0) > 2) d.moved = true;
@@ -115,10 +131,47 @@ export class Timeline {
     }
   }
 
+  /** A bar's start or a word mark under the mouse in the editable lane (close-up only). */
+  editHit(x, y) {
+    if (!this.edit || this.mode !== 'zoom') return null;
+    const lane = this.laneAtY(y);
+    if (!lane || !lane.editable) return null;
+    const pos = this.pos || 0;
+    let best = null, bestD = 6;
+    for (const b of lane.bars) {
+      const x0 = this.tx(b.start, pos);
+      if (x0 < -10 || x0 > this.w + 10) { if (b.words.length === 0) continue; }
+      const d0 = Math.abs(x - x0);
+      if (d0 < bestD) { best = { kind: 'start', i: b.line, text: b.text }; bestD = d0; }
+      b.words.forEach((w, k) => {
+        if (k === 0) return;
+        const dw = Math.abs(x - this.tx(w.t, pos));
+        if (dw < bestD) { best = { kind: 'word', i: b.line, j: k, text: w.text }; bestD = dw; }
+      });
+    }
+    return best;
+  }
+
+  context(e) {
+    if (!this.edit) return;
+    const lane = this.laneAtY(e.offsetY);
+    if (!lane || !lane.editable) return;
+    e.preventDefault();
+    const t = this.clamp(this.xt(e.offsetX, this.pos || 0));
+    const b = barAt(lane.bars, t);
+    this.edit.menu({ i: b ? b.line : null, t }, e);
+  }
+
   clamp(t) { return Math.max(0, Math.min(this.model.duration || 0, t)); }
 
   hover(e) {
     if (this.drag) return;
+    const hit = this.editHit(e.offsetX, e.offsetY);
+    this.cv.style.cursor = hit ? 'col-resize' : '';
+    if (hit) {
+      showTip(hit.kind === 'start' ? 'Drag to move where this bar starts' : `Drag to move where “${hit.text}” starts\n(the words it meets are pushed along)`, e.clientX, e.clientY);
+      return;
+    }
     const t = this.xt(e.offsetX, this.pos || 0);
     const lane = this.laneAtY(e.offsetY);
     if (!lane || t < 0) { hideTip(); return; }
@@ -249,21 +302,30 @@ export class Timeline {
         x.globalAlpha = 1;
         x.fillStyle = l.color;
         x.fillRect(x0, y, Math.min(2, bw), g.lane);          // where the line starts
-        if (detail) {
-          for (const w of b.words) {                         // where each word starts
-            const wx = this.tx(w.t, pos);
-            if (wx > x0 + 2 && wx < x1) { x.fillStyle = 'rgba(13,17,23,0.55)'; x.fillRect(wx, y + g.lane - 6, 1, 6); }
-          }
-        }
-        if (bw > 24) {
-          x.fillStyle = TEXT;
-          x.save();
-          x.beginPath(); x.rect(x0 + 4, y, bw - 6, g.lane); x.clip();
-          x.fillText(b.text, Math.max(x0 + 5, Math.min(5, x1 - 40)), y + g.lane / 2 + 0.5);
-          x.restore();
-        }
+        if (b.words.length) {
+          // broken down word by word: each word starts on its own segment
+          b.words.forEach((w, k) => {
+            const wx = Math.max(x0, this.tx(w.t, pos));
+            const nx = k + 1 < b.words.length ? this.tx(b.words[k + 1].t, pos) : x1;
+            if (k > 0 && wx > x0 + 1) {
+              x.fillStyle = l.editable ? 'rgba(255,255,255,0.85)' : 'rgba(13,17,23,0.55)';
+              x.fillRect(wx, y, 1, g.lane);
+            }
+            if (nx - wx > 10 && w.text) this.segText(x, w.text, wx, nx, y, true);
+          });
+        } else if (bw > 24) this.segText(x, b.text, x0, x1, y, false);
       }
     });
+  }
+
+  segText(x, text, a, b, y, word) {
+    const g = this.g;
+    x.fillStyle = TEXT;
+    x.save();
+    x.beginPath(); x.rect(a + 3, y, b - a - 5, g.lane); x.clip();
+    const start = word ? a + 4 : Math.max(a + 5, Math.min(5, b - 40));   // a line's text stays in view as it scrolls
+    x.fillText(text, start, y + g.lane / 2 + 0.5);
+    x.restore();
   }
 
   drawPlaying(x, pos) {

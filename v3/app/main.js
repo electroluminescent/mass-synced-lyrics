@@ -21,6 +21,9 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 if (process.platform === 'win32') app.setAppUserModelId('com.electroluminescent.masssyncedlyrics3');
+// From source, the app may run from a network drive (like A:), where Chromium can't start its sandboxed
+// helper processes ("GPU process isn't usable"). The built app runs from a local folder and keeps the sandbox.
+if (!app.isPackaged) app.commandLine.appendSwitch('no-sandbox');
 
 // ---------------------------------------------------------------- window position, remembered
 const statePath = () => path.join(app.getPath('userData'), 'window.json');

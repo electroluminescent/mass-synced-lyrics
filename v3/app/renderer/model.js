@@ -31,7 +31,7 @@ export function defaultChoice(cands) {
 }
 
 /** The timelines, top to bottom: Heard, Current (in the file), each lyric file beside it, Edited. */
-export function buildLanes(open, settings, choice) {
+export function buildLanes(open, settings, choice, edited = null) {
   const lanes = [];
   if (!open) return lanes;
   const cands = open.candidates || [];
@@ -57,10 +57,10 @@ export function buildLanes(open, settings, choice) {
       bars: barsOf(c.lines), plain: !c.synced, note: c.synced ? '' : 'Plain lyrics: no timing', title: c.detail });
   }
   const chosen = cands.find((c) => c.key === choice);
-  lanes.push({ key: 'edited', label: 'Edited', color: LANE_COLORS.edited, status: 'planned', chosen: chosen ? chosen.key : null,
-    bars: chosen ? barsOf(chosen.lines) : [],
+  lanes.push({ key: 'edited', label: 'Edited', color: LANE_COLORS.edited, status: 'live', chosen: chosen ? chosen.key : null,
+    editable: !!(chosen && chosen.synced), bars: chosen ? barsOf(edited || chosen.lines) : [],
     note: chosen ? (chosen.synced ? '' : 'The chosen version has no timing') : 'No lyrics to edit yet',
-    title: chosen ? `Shows ${chosen.label}. Editing comes next (not connected yet).` : '' });
+    title: chosen ? `Your edits to ${chosen.label}.\nDrag a bar's start or a word mark to move it (the words it meets are pushed along).\nRight-click: insert a word there, insert a bar after, delete.` : '' });
   return lanes;
 }
 

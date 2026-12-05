@@ -10,17 +10,19 @@ Methods (params → result):
   library.remove {ids} / library.clear
   track.open     {id}             → {track, candidates, heard}         (lyrics read now, from the file and beside it)
   audio.copy     {id}             → path of the playback copy (later)  events audio {id, progress}
+  edits.save     {id, choice, edits} → saved: your edits to a song, one list of operations per version
 
 Events: log {lines}, ingest {state, found, read, added, first}, rows {add: [row]}, settings, audio.
 """
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import __version__, decode, formats, sources
+from . import __version__, app_dir, decode, formats, sources
 from .library import Library, walk
 from .server import Deferred
 from .settings import Store, schema_json
@@ -46,7 +48,7 @@ class Backend:
             "ingest": self.ingest, "ingest.stop": self.ingest_stop,
             "library.rows": self.library.rows, "library.remove": self.library_remove,
             "library.clear": self.library_clear,
-            "track.open": self.track_open, "audio.copy": self.audio_copy,
+            "track.open": self.track_open, "audio.copy": self.audio_copy, "edits.save": self.edits_save,
         }
         if self.store.migrated:
             self.loop.after(500, self.log, "Settings carried over from Mass Synced Lyrics 2.")
@@ -195,8 +197,34 @@ class Backend:
         cands = sources.local_candidates(fresh.path, fresh.info, opts)
         row = fresh.to_json()
         return {"track": row, "candidates": [c.to_json() for c in cands],
-                "heard": {"status": "planned", "words": []},
+                "heard": {"status": "planned", "words": []}, "edits": self._read_edits(fresh.id),
                 "audio": {"native": row["native"], "path": fresh.path}}
+
+    # ---------------------------------------------------------------- edits
+    # Kept per song as operations on a version (see the window's edits.js), not as changed text: the same
+    # list can be undone, redone, and later applied again when the version is updated.
+    def _edits_path(self, tid: str) -> str:
+        return os.path.join(app_dir(), "edits", tid + ".json")
+
+    def _read_edits(self, tid: str) -> dict:
+        try:
+            with open(self._edits_path(tid), encoding="utf-8") as fh:
+                d = json.load(fh)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def edits_save(self, id: str, choice: str | None, edits: dict) -> bool:  # noqa: A002
+        t = self.library.get(id)
+        p = self._edits_path(id)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        data = {"path": t.path if t else "", "choice": choice,
+                "edits": {k: v for k, v in (edits or {}).items() if v}, "saved": time.time()}
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        os.replace(tmp, p)
+        return True
 
     def audio_copy(self, id: str) -> Deferred:  # noqa: A002
         """The playback copy (decoded once, kept in the cache): for DSD and formats the window can't play."""

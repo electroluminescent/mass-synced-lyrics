@@ -22,6 +22,7 @@ test('timelines: Heard, Current, each file beside the song, Edited', async () =>
   assert.equal(choice, 'folder:Song.lrc');
   const lanes = m.buildLanes(open, { show_heard: true }, choice);
   assert.deepEqual(lanes.map((l) => l.key), ['heard', 'embedded:USLT', 'folder:Song.lrc', 'folder:Song.txt', 'edited']);
+  assert.ok(lanes[4].editable);
   assert.equal(lanes[0].status, 'planned');
   assert.equal(lanes[1].bars.length, 1);                 // the empty line is a gap, not a bar
   assert.deepEqual(lanes[2].bars[0].words, [{ t: 1.2, text: 'a' }]);

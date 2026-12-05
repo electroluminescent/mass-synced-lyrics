@@ -20,3 +20,6 @@ desktop/test/shots/
 
 v3/app/node_modules/
 v3/**/__pycache__/
+/MassSyncedLyrics3.exe
+v3/dist/
+!v3/app/build/

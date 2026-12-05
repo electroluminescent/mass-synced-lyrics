@@ -4,7 +4,16 @@ A new start, built around how **one song** is processed: add it, open it in **Ed
 version of its lyrics on the timeline, choose one. Finding online, aligning on the GPU and writing come back
 on top of this, step by step. Version 2 (`../desktop`, `../src`) stays as it is until 3 does everything it did.
 
-## What works in 3.0.0-alpha.1
+## What works in 3.0.0-alpha.2
+
+**Launch:** `MassSyncedLyrics3.exe` in the project folder (or `v3\run.cmd`, which starts it). It's one portable
+file, rebuilt by `v3\build.ps1` with every update.
+
+**Editing (Edited):** drag a bar's start or a word mark in the close-up (the words it meets are pushed along).
+In the list below, each line is a bar as long as in the close-up, each word on its own segment: click to type,
+Enter or click elsewhere to keep it, Esc to cancel. Right-click a bar for **Insert word here** (divides it where
+you clicked), **Insert bar after**, Delete word, Delete bar. Undo / Redo (Ctrl+Z, Ctrl+Y), *Start over*. Edits are
+saved per song and per version, as a list of operations.
 
 - **Two pages: Find, then Edit** (Edit was *Review & player*).
 - **Adding music:** *Add folder…*, *Add files…*, or paste a path on Find. **Drop a file or folder anywhere on the
@@ -22,7 +31,7 @@ on top of this, step by step. Version 2 (`../desktop`, `../src`) stays as it is 
   - **Heard**: where the words are identified in the song (top; empty until alignment is connected),
   - **Current**: the lyrics in the file,
   - one per **lyric file** beside the song,
-  - **Edited**: the version chosen (click a timeline's name or a version button). Editing comes next.
+  - **Edited**: your copy of the version chosen (click a timeline's name or a version button).
   Word times (enhanced LRC, SYLT) are marked inside each bar. The chosen version's lines follow playback below;
   click a line to jump there. A dashed mark stays where playback last stopped; **Backspace** goes back to it.
   Keys: Space, ← / → (5 s, Shift: 1 s), ↑ / ↓ previous / next song.
@@ -33,8 +42,8 @@ on top of this, step by step. Version 2 (`../desktop`, `../src`) stays as it is 
 
 ## Running from source
 
-Windows: `run.cmd` (needs Python 3.12 via `py` and Node.js). Elsewhere: `./run.sh`. It installs the engine's three
-packages (mutagen, PyAV, numpy) and Electron the first time.
+Windows: `build.ps1` builds `..\MassSyncedLyrics3.exe` (in `%TEMP%\msl3-build`; `-Tests` also runs the tests).
+Without the .exe, `run.cmd` runs from source (Python 3.12 via `py`, Node.js); elsewhere `./run.sh`.
 
 ## How it's built
 
@@ -51,7 +60,7 @@ v3/
     server.py        transport; a method can answer later (Deferred) for long work
   engine/tests/      pytest
   app/               Electron: main.js, preload.js (drag and drop paths), backend.js
-    renderer/        model.js (pure, tested with node), timeline.js, edit.js, find.js, config.js, songlist.js
+    renderer/        model.js, edits.js (pure, tested with node), timeline.js, edit.js, find.js, config.js, songlist.js
 ```
 
 Tests are written alongside (`engine/tests`, `app/test`) but weren't run for this alpha (prototyping).
