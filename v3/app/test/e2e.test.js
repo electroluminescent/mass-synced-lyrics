@@ -181,6 +181,7 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     await page.keyboard.press(' ');
     await until(page, () => window.app.edit.audio.playing && window.app.edit.audio.position() > 1.3, null, 5000, 'playing');
     await until(page, () => document.querySelector('#edit .lyrics .playing') !== null, null, 5000, 'the word playing highlighted');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#edit .lyrics .playing')).fontWeight), '400', 'not bold');
     await same(page, 'Space');
 
     await page.keyboard.press(' ');
@@ -298,8 +299,16 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     await until(page, () => window.app.settings.space_replays === false, null, 5000, 'Space back');
 
     // ---- Mix / Vocals: the vocals are separated once, then played and drawn
+    await page.evaluate(() => { window.__bar = 0; const f = window.app.edit.job.bind(window.app.edit);
+      window.app.edit.job = (k, v, c) => { f(k, v, c); if (!document.querySelector('#edit .card-progress').classList.contains('hidden')) window.__bar++; }; });
     await page.click('#edit .src-ctl button:has-text("Vocals")');
     await until(page, () => window.app.edit.useVocals && window.app.edit.buffers.vocals, null, 240000, 'the vocals separated and playing');
+    assert.ok(await page.evaluate(() => window.__bar) > 0, 'the progress bar along the card showed');
+    assert.ok(await page.evaluate(() => document.querySelector('#edit .card-progress').classList.contains('hidden')), 'and went once done');
+    // what an action is doing stays within its button's width
+    const widths = await page.evaluate(() => [document.querySelector('#edit .actions-row > button').getBoundingClientRect().width,
+      document.querySelector('#edit .actions-info').getBoundingClientRect().width]);
+    assert.ok(widths[1] <= widths[0] + 0.5, JSON.stringify(widths));
     // the waveforms are the vocals' own (not the mix's), in both views
     assert.ok(await page.evaluate(() => { const e = window.app.edit;
       return e.zm.model.vocals && e.vocalPeaks.length > 700 && e.zm.model.peaks === e.vocalPeaks && e.ov.model.peaks === e.vocalPeaks

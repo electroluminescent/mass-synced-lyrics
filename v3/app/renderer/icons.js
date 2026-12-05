@@ -51,8 +51,8 @@ export function icon(name, size = 16, cls = '') {
 
 /** An icon as an image source, in one colour (for canvases). */
 export function iconSrc(name, color, size = 16) {
-  const svg = `<svg xmlns="${NS}" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="${color}" ` +
-    `stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${(P[name] || '').replace(/currentColor/g, color)}</svg>`;
+  const svg = `<svg xmlns="${NS}" viewBox="0 0 24 24" width="${size}" height="${size}" style="color: ${color}" fill="none" ` +
+    `stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${P[name] || ''}</svg>`;
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
 

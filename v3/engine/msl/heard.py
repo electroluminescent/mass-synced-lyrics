@@ -189,7 +189,7 @@ def model_path(model: str, note=None, progress=None, cancel=None) -> str:
         pass                                              # not downloaded yet
     size = MODEL_SIZES_MB.get(model, 500)
     if note:
-        note(f"Downloading the speech model ({model}, about {size} MB, first time only)…")
+        note(f"Model {size} MB")
     done = threading.Event()
     folder = os.path.join(root, "models--" + repo.replace("/", "--"))
 
@@ -197,7 +197,7 @@ def model_path(model: str, note=None, progress=None, cancel=None) -> str:
         while not done.wait(0.5):
             mb = _folder_size(folder) / 1e6
             if progress:
-                progress(min(0.99, mb / size), f"Downloading the speech model… {mb:.0f} of about {size} MB")
+                progress(min(0.99, mb / size), f"Model {mb:.0f}/{size} MB")
     threading.Thread(target=watch, daemon=True).start()
     try:
         return snapshot_download(**kw)
@@ -238,13 +238,13 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
     if source == "vocals":
         from . import vocals
         if not vocals.cached(path):
-            say("Separating the vocals first…")
+            say("Vocals first")
             if log:
                 log("Separating the vocals (first time for this song)…")
         a, b = stages["vocals"]
         audio_path = vocals.separate(path, cancel=cancel, note=say,
-                                     progress=lambda f: prog(a + (b - a) * f, f"Separating the vocals… {f * 100:.0f}%"))
-    say("Reading the audio…")
+                                     progress=lambda f: prog(a + (b - a) * f, f"Vocals {f * 100:.0f}%"))
+    say("Reading audio")
     audio = load_audio(audio_path)
     duration = len(audio) / SAMPLE_RATE if len(audio) else 0.0
     ons = onsets(audio)
@@ -254,10 +254,10 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
     last_error = None
     for dev in devices:
         try:
-            say(f"Loading the speech model ({model}, {dev.upper()})…")
+            say(f"Loading {model} ({dev.upper()})")
             m = _model(model, dev, mpath)
-            say(f"Listening ({model}, {dev.upper()})…")
-            prog(listen0, f"Listening… 0%")
+            say(f"Listening ({dev.upper()})")
+            prog(listen0, "Listening 0%")
             segments, info = m.transcribe(audio, language=language or None, word_timestamps=True,
                                           initial_prompt=(hint[:900] or None), vad_filter=False,
                                           condition_on_previous_text=False, beam_size=5)
@@ -275,7 +275,7 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
                     words_cb(snap_to_onsets(new, ons) if timing == "onsets" else new)
                 if duration:
                     f = min(1.0, seg.end / duration)
-                    prog(listen0 + (1 - listen0) * f, f"Listening… {f * 100:.0f}% ({len(words)} words)")
+                    prog(listen0 + (1 - listen0) * f, f"Listening {f * 100:.0f}% · {len(words)} words")
             result = {"raw": words, "onsets": ons, "model": model, "device": dev, "source": source,
                       "language": getattr(info, "language", ""), "seconds": round(time.monotonic() - t0, 1),
                       "made": time.time()}

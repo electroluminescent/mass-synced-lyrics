@@ -6,10 +6,13 @@
 import { AudioPlayer, bufferPeaks } from './audio.js';
 import { confirmBox, debounce, el, fmtClock, fmtTs, hint, menu } from './ui.js';
 import { icon, setIcon } from './icons.js';
-import { buildLanes, defaultChoice, formatBadge, lineAt } from './model.js';
+import { LANE_COLORS, buildLanes, defaultChoice, formatBadge, lineAt } from './model.js';
+
+const VOCALS_COLOR = 'oklch(69.7% 0.107 297.4)';   // the vocals' waveform colour
 import { CAP, History, apply, docFrom, dragStart, dragWord, handles, insertBarTime, rangeTimes, separateOp, replay, rowLayout, selectionRange, timesOp, toLines, wordAt } from './edits.js';
 import { SongList } from './songlist.js';
 import { Timeline, flash } from './timeline.js';
+import { lighten, mix } from './color.js';
 
 export class EditPage {
   constructor(app) {
@@ -62,7 +65,8 @@ export class EditPage {
     this.btnHeard = setIcon(el('button', { class: 'heard-btn', onclick: () => this.extract(), disabled: true,
       hint: () => this.heardHint() }), 'ear', 'Interpret Lyrics from audio');
     this.heardNote = el('span', { class: 'caption heard-note' });
-    this.heardBar = el('progress', { class: 'heard-bar hidden', max: 1 });
+    this.cardBar = el('div', { class: 'card-progress hidden' }, el('div', { class: 'fill' }));
+    this.jobs = new Map();       // what's going on for this song: kind → {f, color, at}
     this.btnMix = el('button', { class: 'small seg-btn on', onclick: () => this.setSource(false), hint: 'Play the song as it is' }, 'Mix');
     this.btnVoc = el('button', { class: 'small seg-btn', onclick: () => this.setSource(true),
       hint: 'Play only the vocals, separated from the music (the first time for a song, they are separated now: about a minute)' },
@@ -74,7 +78,7 @@ export class EditPage {
       this.time, el('span', { class: 'muted vol-icon' }, icon('volume')), this.vol, this.volLbl, this.srcCtl, this.audioNote,
       // the song's actions side by side, what they're doing underneath
       el('div', { class: 'actions' }, el('div', { class: 'actions-row' }, this.btnHeard),
-        el('div', { class: 'actions-info' }, this.heardBar, this.heardNote)));
+        el('div', { class: 'actions-info' }, this.heardNote)));
     hint(this.btnPlay, () => (this.s.space_replays
       ? 'Play / pause (Ctrl+Space) · Space: play again from where playback last started'
       : 'Play / pause (Space) · Ctrl+Space: play again from where playback last started'));
@@ -110,7 +114,7 @@ export class EditPage {
       this.lyrNote, this.lyr);
 
     const right = el('div', { class: 'right' },
-      el('div', { class: 'card head' }, el('div', { class: 'row' }, el('div', { class: 'grow' }, this.title, this.sub)), transport),
+      el('div', { class: 'card head' }, el('div', { class: 'row' }, el('div', { class: 'grow' }, this.title, this.sub)), transport, this.cardBar),
       el('div', { class: 'card tl' }, this.ov.el, this.zm.el),
       el('div', { class: 'card grow-card' }, lower));
     this.el = el('section', { id: 'edit', class: 'page hidden' }, left, right);
@@ -132,6 +136,8 @@ export class EditPage {
   async load(id, { resumeAt = 0 } = {}) {
     const tok = ++this.loadToken;
     this.playingCopy = false;
+    this.jobs.clear();
+    this.job('load', undefined);
     this.resumeAt = resumeAt;
     this.app.showTab('edit');
     this.audio.unload();
@@ -168,7 +174,7 @@ export class EditPage {
     for (const b of [this.btnUndo, this.btnRedo, this.btnReset]) b.classList.remove('hidden');
     this.rebuildDoc();
     this.relane();
-    this.heardNote.textContent = open.heard && open.heard.status === 'ready' ? `${open.heard.words.length} words interpreted` : '';
+    this.heardNote.textContent = open.heard && open.heard.status === 'ready' ? `${open.heard.words.length} words` : '';
     this.updateHeardButton();
     this.app.saveUi('last_track', t.id);
     this.app.saveUi('last_pos', resumeAt);
@@ -208,9 +214,13 @@ export class EditPage {
       this.audioNote.textContent = this.copyNote;
       this.relane();
       this.updateHiPeaks();
+      this.job('load', null);
+      this.job('copy', null);
     } catch (e) {
       if (tok !== this.loadToken) return;
       this.audioNote.textContent = 'Can\'t play this file: ' + (e.message || e);
+      this.job('load', null);
+      this.job('copy', null);
     }
   }
 
@@ -238,6 +248,7 @@ export class EditPage {
         if (!path) {
           this.vocalsBusy = id;
           this.markSource(0);
+          this.job('vocals', 0, VOCALS_COLOR);
           path = await window.api.call('vocals.make', { id });
           if (!this.open || this.open.track.id !== id) return;
           this.open.vocals = path;
@@ -254,13 +265,15 @@ export class EditPage {
       if (e.message !== 'Stopped.') this.app.error('Couldn\'t separate the vocals: ' + (e.message || e));
     } finally {
       this.vocalsBusy = null;
+      this.job('vocals', null);
       this.markSource();
     }
   }
 
   vocalsEvent(d) {
     if (!this.open || d.id !== this.open.track.id) return;
-    if (d.progress !== undefined && this.vocalsBusy) this.markSource(d.progress);
+    if (d.progress !== undefined && this.vocalsBusy) { this.markSource(d.progress); this.job('vocals', d.progress, VOCALS_COLOR); }
+    if (d.state) this.job('vocals', null);
     if (d.text && !this.heardBusy) this.audioNote.textContent = d.state ? this.copyNote || '' : d.text;
     if (d.state) this.audioNote.textContent = this.copyNote || '';
   }
@@ -285,7 +298,9 @@ export class EditPage {
   }
 
   audioProgress(d) {
-    if (!this.open || d.id !== this.open.track.id || d.progress >= 1) return;
+    if (!this.open || d.id !== this.open.track.id) return;
+    if (d.progress >= 1 || d.state === 'ready' || d.state === 'error') { this.job('copy', null); return; }
+    this.job('copy', d.progress);
     this.audioNote.textContent = `${this.open.track.dsd ? 'Converting DSD' : 'Converting'} for the player… ${Math.round(d.progress * 100)}%`;
   }
 
@@ -410,33 +425,47 @@ export class EditPage {
     this.open.heard = { ...(this.open.heard || {}), status: 'partial', words: [] };    // words appear as they're heard
     this.relane();
     this.updateHeardButton();
-    this.heardProgress(0, 'Starting…');
+    this.heardProgress(0, 'Starting');
     try {
       const res = await window.api.call('heard.extract', { id, hint });
       if (this.open && this.open.track.id === id) {
         this.open.heard = res;
         if (res.vocals_path) { this.open.vocals = res.vocals_path; this.markSource(); }
-        this.heardNote.textContent = `${res.words.length} words interpreted`;
+        this.heardNote.textContent = `${res.words.length} words`;
         this.relane();
       }
     } catch (e) {
       if (this.open && this.open.track.id === id) {
-        this.heardNote.textContent = e.message === 'Stopped.' ? 'Stopped.' : 'Failed: see Activity';
+        this.heardNote.textContent = e.message === 'Stopped.' ? 'Stopped' : 'Failed (Activity)';
         const h = await window.api.call('heard.get', { id }).catch(() => null);   // what was there before
         if (h && this.open && this.open.track.id === id) { this.open.heard = h; this.relane(); }
       }
       if (e.message !== 'Stopped.') this.app.error('Couldn\'t interpret the lyrics: ' + (e.message || String(e)));
     } finally {
       this.heardBusy = null;
-      this.heardBar.classList.add('hidden');
+      this.job('interpret', null);
       this.updateHeardButton();
     }
   }
 
   heardProgress(f, text) {
-    this.heardBar.classList.remove('hidden');
-    if (f === null || f === undefined) this.heardBar.removeAttribute('value'); else this.heardBar.value = f;
-    if (text) this.heardNote.textContent = text;
+    this.job('interpret', f ?? 0, LANE_COLORS.heard);
+    if (text) { this.heardNote.textContent = text; this.heardNote.title = text; }
+  }
+
+  /** Progress of something going on (kind: interpret, vocals, copy, load): the bar along the bottom of the song's
+   *  card shows the one that moved last. f: 0–1, undefined: going on without a measure, null: finished. */
+  job(kind, f, color = null) {
+    if (f === null) this.jobs.delete(kind);
+    else this.jobs.set(kind, { f, color: color || (this.jobs.get(kind) || {}).color || 'var(--accent)', at: performance.now() });
+    let cur = null;
+    for (const j of this.jobs.values()) if (!cur || j.at > cur.at) cur = j;
+    this.cardBar.classList.toggle('hidden', !cur);
+    if (!cur) return;
+    const fill = this.cardBar.firstChild;
+    fill.style.background = cur.color;
+    this.cardBar.classList.toggle('busy', cur.f === undefined);
+    fill.style.width = cur.f === undefined ? '' : `${(Math.max(0, Math.min(1, cur.f)) * 100).toFixed(2)}%`;
   }
 
   heardEvent(d) {
@@ -1036,7 +1065,7 @@ export class EditPage {
     const j = i >= 0 && doc[i] ? wordAt(doc[i], pos) : -1;
     const key = i < 0 ? null : `${i}:${j}`;
     if (key !== this.lyrWord) {
-      for (const old of this.lyr.querySelectorAll('.playing')) { old.classList.remove('playing'); old.style.filter = ''; }
+      for (const old of this.lyr.querySelectorAll('.playing')) { old.classList.remove('playing'); old.style.background = ''; old.style.color = ''; }
       const row = i >= 0 ? this.rows[i] : null;
       this.playingEl = row ? (j >= 0 ? row.querySelector(`.seg[data-j="${j}"]`) : row.querySelector('.bar')) : null;
       if (this.playingEl) this.playingEl.classList.add('playing');
@@ -1046,7 +1075,12 @@ export class EditPage {
       const ln = doc[i];
       const a = j >= 0 ? ln.words[j].t : ln.start, b = j >= 0 && j + 1 < ln.words.length ? ln.words[j + 1].t : ln.end;
       const f = this.audio.playing ? flash(pos, a, b) : 0;
-      this.playingEl.style.filter = f > 0.005 ? `brightness(${(1 + f * 1.4).toFixed(3)})` : '';
+      const lane = this.viewedLane();
+      // the timeline's colour, lighter while it flashes (in OKLCH)
+      const k = Math.round(f * 1.3 * 100) / 100;
+      this.playingEl.style.background = f > 0.005 && lane ? lighten(lane.color, k) : '';
+      // readable while it flashes: the brighter the bar, the darker the words (in OKLCH); never bold
+      this.playingEl.style.color = f > 0.005 ? mix('oklch(16% 0.04 260)', 'oklch(6% 0.02 260)', Math.min(1, f * 2.2)) : '';
     }
   }
 

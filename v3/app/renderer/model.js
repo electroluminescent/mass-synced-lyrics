@@ -1,12 +1,15 @@
 // The Edit page's data, without the DOM: which timelines a song has, their bars, and what's playing.
 // Pure functions, so they can be tested with node (test/model.test.js).
 
+// Every timeline's colour has the same lightness and chroma in OKLCH; only the hue tells them apart.
+export const TRACK_L = 78, TRACK_C = 0.12;
+export const track = (hue) => `oklch(${TRACK_L}% ${TRACK_C} ${hue})`;
 export const LANE_COLORS = {
-  heard: '#f2a65a',      // words identified in the song (alignment)
-  current: '#e6c65c',    // the lyrics in the file now
-  folder: ['#7fd6a0', '#5fbf9a', '#9be0b4', '#4fae8a'],   // lyric files beside the song (alternating)
-  online: ['#8fe8ee', '#5fc4cc'],                          // later: online versions
-  edited: '#7fb2ff',     // what will be written
+  heard: track(60),                              // words interpreted from the song
+  current: track(95),                            // the lyrics in the file now
+  folder: [track(150), track(178), track(128), track(200)],   // lyric files beside the song (alternating)
+  online: [track(222), track(236)],              // later: online versions
+  edited: track(262),                            // what will be written
 };
 
 /** Bars for a timeline from parsed lines ({start, end, text, words}): timed, non-empty lines only. */

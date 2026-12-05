@@ -6,12 +6,13 @@
 import { fmtClock, showTip, hideTip } from './ui.js';
 import { barAt, heardAlpha, tickStep } from './model.js';
 import { iconSrc } from './icons.js';
+import { lighten, mixed } from './color.js';
 
 const ICON_IMG = new Map();      // icons drawn on the label canvas, by name and colour
 
-const BG = '#1d1f24', WAVE = '#59606e', WAVE_PLAYED = '#8b93a3', PLAYHEAD = '#ff4d4d', LAST_STOP = '#4cc2ff';
-const WAVE_VOC = '#6f5a9c', WAVE_VOC_PLAYED = '#a58fd8';   // the vocals alone
-const RULER = '#9aa0aa', GRID = 'rgba(255,255,255,0.06)', TEXT = '#0d1117', LABEL = '#c9ced6';
+const BG = 'oklch(23.9% 0.010 268.3)', WAVE = 'oklch(48.8% 0.024 264.3)', WAVE_PLAYED = 'oklch(66.2% 0.025 264.4)', PLAYHEAD = 'oklch(67.3% 0.215 25.0)', LAST_STOP = 'oklch(77.3% 0.136 235.1)';
+const WAVE_VOC = 'oklch(51.7% 0.104 297.3)', WAVE_VOC_PLAYED = 'oklch(69.7% 0.107 297.4)';   // the vocals alone
+const RULER = 'oklch(70.4% 0.016 260.7)', GRID = 'oklch(100.0% 0.000 0.0 / 0.06)', TEXT = 'oklch(17.6% 0.014 258.4)', LABEL = 'oklch(85.0% 0.012 259.8)';
 
 const GEO = {
   overview: { wave: 54, lane: 13, gap: 1, ruler: 16, font: 10 },
@@ -217,11 +218,11 @@ export class Timeline {
       const is = Math.min(16, this.g.lane - 2);
       const img = l.icon ? this.icon(l.icon, l.color, is) : null;
       if (img && img.complete) x.drawImage(img, 11, mid - is / 2, is, is);
-      x.fillStyle = l.chosenHere ? '#ffffff' : LABEL;
+      x.fillStyle = l.chosenHere ? 'oklch(100.0% 0.000 0.0)' : LABEL;
       x.font = `${l.chosenHere ? '600 ' : ''}${this.g.font}px "Segoe UI", system-ui, sans-serif`;
       x.fillText(clip(x, l.label, 96 - is), 15 + is, mid);
       if (l.status === 'planned') {            // not connected yet: a hollow dot
-        x.strokeStyle = '#8a8f99';
+        x.strokeStyle = 'oklch(64.9% 0.016 264.5)';
         x.beginPath(); x.arc(120, mid, 3, 0, Math.PI * 2); x.stroke();
       }
     });
@@ -322,7 +323,7 @@ export class Timeline {
     x.textBaseline = 'middle';
     this.model.lanes.forEach((l, i) => {
       const y = this.laneY(i);
-      x.fillStyle = 'rgba(255,255,255,0.03)';
+      x.fillStyle = 'oklch(100.0% 0.000 0.0 / 0.03)';
       x.fillRect(0, y, this.w, g.lane);
       if (!l.bars.length) {
         if (l.status === 'planned' && l.key === 'heard') hatch(x, 0, y, this.w, g.lane);
@@ -334,47 +335,45 @@ export class Timeline {
         const x0 = this.tx(b.start, pos), x1 = this.tx(b.end, pos);
         const bw = Math.max(1, x1 - x0 - 1);
         if (l.heard) {                                     // a heard word: brighter the surer
-          x.globalAlpha = heardAlpha(b.conf, l.minConf);
-          x.fillStyle = l.color;
+          x.fillStyle = mixed(BG, l.color, heardAlpha(b.conf, l.minConf));    // in OKLCH, from the background
           x.fillRect(x0, y, bw, g.lane);
-          x.globalAlpha = 1;
           if (detail && pos >= b.start && pos < b.end) {
-            x.strokeStyle = '#ffffff'; x.lineWidth = 1.5; x.strokeRect(x0 + 0.75, y + 0.75, Math.max(1, bw - 1.5), g.lane - 1.5);
+            x.strokeStyle = 'oklch(100.0% 0.000 0.0)'; x.lineWidth = 1.5; x.strokeRect(x0 + 0.75, y + 0.75, Math.max(1, bw - 1.5), g.lane - 1.5);
           }
           if (bw > 14) {
-            x.fillStyle = b.conf < l.minConf ? '#8a8f99' : TEXT;
+            x.fillStyle = b.conf < l.minConf ? 'oklch(64.9% 0.016 264.5)' : TEXT;
             x.save(); x.beginPath(); x.rect(x0 + 1, y, bw - 2, g.lane); x.clip();
             x.fillText(b.text, x0 + 3, y + g.lane / 2 + 0.5);
             x.restore();
           }
           continue;
         }
-        x.globalAlpha = 0.55;
-        x.fillStyle = l.color;
+        x.fillStyle = mixed(BG, l.color, 0.55);
         x.fillRect(x0, y, bw, g.lane);
-        x.globalAlpha = 1;
         x.fillStyle = l.color;
         x.fillRect(x0, y, Math.min(2, bw), g.lane);          // where the line starts
-        if (detail && pos >= b.start && pos < b.end) this.playingMark(x, b, pos, y, x0, x1);
+        if (detail && pos >= b.start && pos < b.end) this.playingMark(x, b, pos, y, x0, x1, l);
         if (b.words.length) {
           // broken down word by word: each word starts on its own segment
           b.words.forEach((w, k) => {
             const wx = Math.max(x0, this.tx(w.t, pos));
             const nx = k + 1 < b.words.length ? this.tx(b.words[k + 1].t, pos) : x1;
             if (k > 0 && wx > x0 + 1) {
-              x.fillStyle = l.editable ? 'rgba(255,255,255,0.85)' : 'rgba(13,17,23,0.55)';
+              x.fillStyle = l.editable ? 'oklch(100.0% 0.000 0.0 / 0.85)' : 'oklch(17.6% 0.014 258.4 / 0.55)';
               x.fillRect(wx, y, 1, g.lane);
             }
-            if (nx - wx > 10 && w.text) this.segText(x, w.text, wx, nx, y, true);
+            const nt = k + 1 < b.words.length ? b.words[k + 1].t : b.end;
+            const isPlaying = detail && pos >= w.t && pos < nt;            // drawn (darker) by playingMark
+            if (nx - wx > 10 && w.text && !isPlaying) this.segText(x, w.text, wx, nx, y, true);
           });
-        } else if (bw > 24) this.segText(x, b.text, x0, x1, y, false);
+        } else if (bw > 24 && !(detail && pos >= b.start && pos < b.end)) this.segText(x, b.text, x0, x1, y, false);
       }
     });
   }
 
-  segText(x, text, a, b, y, word) {
+  segText(x, text, a, b, y, word, color = TEXT) {
     const g = this.g;
-    x.fillStyle = TEXT;
+    x.fillStyle = color;
     x.save();
     x.beginPath(); x.rect(a + 3, y, b - a - 5, g.lane); x.clip();
     const start = word ? a + 4 : Math.max(a + 5, Math.min(5, b - 40));   // a line's text stays in view as it scrolls
@@ -388,12 +387,12 @@ export class Timeline {
       const b = barAt(l.bars, pos);
       if (!b) return;
       const x0 = this.tx(b.start, pos), x1 = this.tx(b.end, pos);
-      this.playingMark(x, b, pos, this.laneY(i), x0, x1);
+      if (!l.heard) this.playingMark(x, b, pos, this.laneY(i), x0, x1, l);
     });
   }
 
   /** What's playing, as precisely as the bar allows: its word when it's timed word by word, else the bar. */
-  playingMark(x, b, pos, y, x0, x1) {
+  playingMark(x, b, pos, y, x0, x1, l) {
     const g = this.g;
     let a = x0, z = x1, ta = b.start, tz = b.end;
     if (b.words && b.words.length) {
@@ -407,9 +406,14 @@ export class Timeline {
       }
     }
     // a word (or line) that has just started flashes bright, easing out to its playing brightness over its length
-    x.fillStyle = `rgba(255,255,255,${(0.28 + (this.playing ? flash(pos, ta, tz) : 0)).toFixed(3)})`;
+    // (colours worked out in OKLCH: the lane's own colour, lighter while it flashes)
+    const f = this.playing ? flash(pos, ta, tz) : 0;
+    x.fillStyle = lighten(mixed(BG, l.color, 0.9), Math.round(f * 1.3 * 100) / 100);
     x.fillRect(a, y, Math.max(1, z - a - 1), g.lane);
-    x.strokeStyle = '#ffffff';
+    const text = b.words && b.words.length ? (b.words.find((w) => w.t === ta) || {}).text : b.text;
+    // the words stay readable as it flashes: the brighter the bar, the darker the words
+    if (text && z - a > 10) this.segText(x, text, a, z, y, !!(b.words && b.words.length), mixed(TEXT, 'oklch(8% 0.02 258)', Math.min(1, f * 2.2)));
+    x.strokeStyle = 'oklch(100.0% 0.000 0.0)';
     x.lineWidth = 1;
     x.strokeRect(Math.round(x0) + 0.5, y + 0.5, Math.max(1, x1 - x0 - 1), g.lane - 1);
   }
@@ -418,37 +422,58 @@ export class Timeline {
     const [a, s] = this.view(pos);
     const step = tickStep(s, this.w);
     const y = this.h - this.g.ruler;
+    const pps = this.w / s;
     x.font = `10px "Segoe UI", system-ui, sans-serif`;
     x.textBaseline = 'top';
-    const taken = [];                                     // label spans already drawn (px)
-    const free = (l, r) => taken.every(([p, q]) => r < p - 2 || l > q + 2);
-    if (this.mode === 'zoom') {
-      // close-up: a tick under every word (and bar) of the lowest timeline (Edited); they come first
-      const last = this.model.lanes[this.model.lanes.length - 1];
-      x.fillStyle = last ? last.color : RULER;
-      for (const b of last ? last.bars : []) {
-        if (b.end < a || b.start > a + s) continue;
-        const ts = b.words.length ? b.words.map((w) => w.t) : [b.start];
-        if (b.words.length && ts[0] > b.start + 1e-3) ts.unshift(b.start);
-        for (const t of ts) {
-          if (t < a || t > a + s) continue;
-          const px = Math.round(this.tx(t, pos));
-          x.fillRect(px, y, 1, 6);
-          const label = fmtFine(t);
-          const w = x.measureText(label).width;
-          if (free(px, px + 3 + w)) { x.fillText(label, px + 3, y + 5); taken.push([px, px + 3 + w]); }
-        }
+    // Which labels show is decided from the times alone (the same whatever the scroll position, so nothing
+    // flickers as the close-up moves): word ticks first, left to right; a regular tick's label only where no
+    // word tick's label is.
+    const words = this.mode === 'zoom' ? this.wordTicks(x, pps) : [];
+    const last = this.model.lanes[this.model.lanes.length - 1];
+    if (words.length) {
+      x.fillStyle = last.color;
+      for (const wt of words) {
+        if (wt.t < a - 2 || wt.t > a + s) continue;
+        const px = this.tx(wt.t, pos);
+        x.fillRect(Math.round(px), y, 1, 6);
+        if (wt.show) x.fillText(wt.label, px + 3, y + 5);
       }
     }
     x.fillStyle = RULER;
-    for (let t = Math.max(0, Math.ceil(a / step) * step); t < a + s; t += step) {
-      const px = Math.round(this.tx(t, pos));
-      const label = step < 1 ? `${fmtClock(Math.floor(t))}.${Math.round((t % 1) * 10)}` : fmtClock(t);
+    for (let k = Math.max(0, Math.ceil(a / step)); k * step < a + s; k++) {
+      const t = k * step;
+      const label = step < 1 ? `${fmtClock(Math.floor(t + 1e-6))}.${Math.round((t % 1) * 10) % 10}` : fmtClock(t);
       const w = x.measureText(label).width;
-      if (!free(px - 1, px + 3 + w)) continue;          // a word's tick is there: it wins
-      x.fillRect(px, y, 1, 4);
+      const l0 = t * pps, r0 = l0 + 3 + w;
+      if (words.some((wt) => wt.show && wt.r * 1 >= l0 - 2 && wt.l <= r0 + 2)) continue;   // a word's label is there: it wins
+      const px = this.tx(t, pos);
+      x.fillRect(Math.round(px), y, 1, 4);
       x.fillText(label, px + 3, y + 3);
     }
+  }
+
+  /** The Edited timeline's word (and bar) starts, with which of their labels fit, for this zoom. */
+  wordTicks(x, pps) {
+    const last = this.model.lanes[this.model.lanes.length - 1];
+    if (!last || !last.bars.length) return [];
+    if (this._wt && this._wt.bars === last.bars && Math.abs(this._wt.pps - pps) < 1e-6) return this._wt.ticks;
+    const times = [];
+    for (const b of last.bars) {
+      const ts = b.words.length ? b.words.map((w) => w.t) : [b.start];
+      if (b.words.length && ts[0] > b.start + 1e-3) ts.unshift(b.start);
+      times.push(...ts);
+    }
+    times.sort((p, q) => p - q);
+    let edge = -Infinity;
+    const ticks = times.map((t) => {
+      const label = fmtFine(t);
+      const l = t * pps, r = l + 3 + x.measureText(label).width;
+      const show = l >= edge + 2;
+      if (show) edge = r;
+      return { t, label, l, r, show };
+    });
+    this._wt = { bars: last.bars, pps, ticks };
+    return ticks;
   }
 
   mark(x, px, color, dashed) {
@@ -497,7 +522,7 @@ export function flash(pos, start, end) {
 function hatch(x, x0, y, w, h) {
   x.save();
   x.beginPath(); x.rect(x0, y, w, h); x.clip();
-  x.strokeStyle = 'rgba(242,166,90,0.18)';
+  x.strokeStyle = 'oklch(78% 0.12 60 / 0.18)';   // Interpreted's colour, faint
   x.lineWidth = 1;
   for (let i = -h; i < w; i += 8) { x.beginPath(); x.moveTo(x0 + i, y + h); x.lineTo(x0 + i + h, y); x.stroke(); }
   x.restore();

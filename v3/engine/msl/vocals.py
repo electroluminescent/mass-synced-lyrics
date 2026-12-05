@@ -45,7 +45,7 @@ def model_file(progress=None, note=None, cancel=None) -> str:
     if os.path.exists(p):
         return p
     if note:
-        note(f"Downloading the vocals model (first time, {MODEL['mb']} MB)…")
+        note(f"Vocals model {MODEL['mb']} MB")
     tmp = p + ".part"
     req = urllib.request.Request(MODEL["url"], headers={"User-Agent": user_agent()})
     with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as fh:
@@ -189,12 +189,12 @@ def separate(path: str, *, progress=None, note=None, cancel=None) -> str:
     t0 = time.monotonic()
     model = model_file(progress=(lambda f: progress(0.05 * f)) if progress else None, note=note, cancel=cancel)
     if note:
-        note("Reading the audio…")
+        note("Reading audio")
     mix = load_stereo(path)
     if note:
-        note("Separating the vocals…")
+        note("Vocals 0%")
     v = separate_array(mix, model, progress=(lambda f: progress(0.05 + 0.95 * f)) if progress else None, cancel=cancel)
     write_wav(out, v)
     if note:
-        note(f"Vocals separated in {time.monotonic() - t0:.0f} s")
+        note("Vocals ready")
     return out

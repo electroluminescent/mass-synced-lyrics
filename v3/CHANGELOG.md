@@ -1,5 +1,20 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.7
+- **Colours in OKLCH:** every colour in the stylesheet and the timelines is written in OKLCH, and every change
+  between colours is worked out in OKLCH (`color.js`): bars over the background, interpreted words by how sure they
+  are, the flash when a word starts (on the timelines and in the list), mixes and gradients. A test checks that no
+  other colour notation creeps back in.
+- The word playing is never bold (no jump); as it flashes the bar gets brighter and its words darker, so they stay
+  readable (list and timelines).
+- Every timeline's colour has the same OKLCH lightness and chroma (78%, 0.12); only the hue differs (checked by a test).
+- **A progress bar along the bottom of the song's card** (inside its rounded corners) for whatever is going on:
+  loading, converting DSD, separating the vocals, interpreting; the one that moved last shows, in its colour.
+- Interpret Lyrics from audio has a fixed width, and what it's doing fits under it, in shorter words
+  ("Vocals 34%", "Model 120/485 MB", "Listening 42% · 85 words"); the full text is in its tooltip.
+- The close-up's ruler no longer flickers between word ticks and regular ticks while playing: which labels show is
+  decided from the times, not from where the pixels fall.
+
 ## 3.0.0-alpha.6
 - **Shift+drag** an edge or a divide (list or close-up): it separates instead of moving: the side you drag away
   from stays, a gap fills the space, and nothing else is pushed.

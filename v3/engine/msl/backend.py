@@ -324,8 +324,8 @@ class Backend:
             now = time.monotonic()
             if now - last["t"] > 0.25 or f >= 1:
                 last["t"] = now
-                post(self.event, "vocals", {"id": id, "progress": round(f, 3), "text": f"Separating the vocals… {f * 100:.0f}%"})
-                post(self.event, "activity", {"text": f"Separating the vocals: {f * 100:.0f}%"})
+                post(self.event, "vocals", {"id": id, "progress": round(f, 3), "text": f"Vocals {f * 100:.0f}%"})
+                post(self.event, "activity", {"text": f"Separating vocals: {f * 100:.0f}%"})
 
         def run(t, cancel):
             t0 = time.monotonic()
