@@ -17,6 +17,7 @@ export class AudioPlayer {
     this.startedAt = 0;
     this.level = 80;
     this.duration = 0;          // the song's length (from the backend while the audio loads)
+    this.onStop = null;         // (t): playback stopped at t (paused or reached the end)
   }
 
   _ensure() {
@@ -66,6 +67,7 @@ export class AudioPlayer {
       this.playing = false;
       this.offset = this.buffer ? this.buffer.duration : 0;
       this.source = null;
+      if (this.onStop) this.onStop(this.offset);
     };
     this.source = src;
     this.startedAt = this.ctx.currentTime;
@@ -78,6 +80,7 @@ export class AudioPlayer {
     this.offset = this.position();
     this._kill();
     this.playing = false;
+    if (this.onStop) this.onStop(this.offset);
   }
 
   stop() {
@@ -110,4 +113,30 @@ export class AudioPlayer {
     this.level = Math.max(0, Math.min(100, Number(level) || 0));
     if (this.gain) this.gain.gain.setTargetAtTime(volumeGain(this.level), this.ctx.currentTime, 0.01);
   }
+}
+
+export function bufferPeaks(buf, rate = 100) {
+  // The waveform of a decoded AudioBuffer like the backend draws it: the loudest |mono| sample in each
+  // 1/rate s, scaled so the loudest is 255 (a Uint8Array, rate values a second).
+  const len = buf.length, nch = buf.numberOfChannels;
+  const ch = Array.from({ length: nch }, (_, c) => buf.getChannelData(c));
+  const step = Math.max(1, Math.floor(buf.sampleRate / rate));
+  const n = Math.max(1, Math.ceil(len / step));
+  const raw = new Float32Array(n);
+  let top = 0;
+  for (let i = 0; i < n; i++) {
+    const a = i * step, b = Math.min(len, a + step);
+    let m = 0;
+    for (let j = a; j < b; j++) {
+      let s = 0;
+      for (let c = 0; c < nch; c++) s += ch[c][j];
+      s = Math.abs(s / nch);
+      if (s > m) m = s;
+    }
+    raw[i] = m;
+    if (m > top) top = m;
+  }
+  const out = new Uint8Array(n);
+  if (top > 0) for (let i = 0; i < n; i++) out[i] = Math.round((raw[i] / top) * 255);
+  return out;
 }

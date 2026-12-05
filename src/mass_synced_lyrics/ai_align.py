@@ -969,7 +969,21 @@ def cached_or_align(settings, st, al, path: str, lines: list[str], probe: float,
             st.commit()
         except Exception:
             pass
+    if st is not None and result.get("transcript"):
+        rerank_alternatives(st, path, result["transcript"])
     return result
+
+
+def rerank_alternatives(st, path: str, transcript) -> None:
+    """The song's alternative lyrics, ranked again by what the GPU just heard."""
+    from . import alternatives
+    try:
+        items = st.get_alternatives(path)
+        if items:
+            alts = alternatives.rerank(alternatives.from_dicts(items), transcript)
+            st.set_alternatives(path, [a.to_dict() for a in alts])
+    except Exception:
+        pass
 
 
 def pick_low_confidence(settings, paths) -> list[str]:

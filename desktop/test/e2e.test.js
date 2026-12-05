@@ -34,6 +34,16 @@ import os, conftest
 conftest.make_track(${JSON.stringify(song)}, "flac")
 conftest.write_lrc(${JSON.stringify(path.join(music, 'Some Song.lrc'))}, "[ti:Some Song]\\n[00:01.00]First line here\\n[00:04.50]Second line\\n[00:08.20]Third line")
 `);
+  // two alternative versions of the lyrics, as Find would have pulled them from LRCLIB
+  py(`
+from mass_synced_lyrics.alternatives import Alt
+from mass_synced_lyrics.state import State
+st = State(${JSON.stringify(path.join(tmp, 'state.sqlite3'))})
+st.set_alternatives(${JSON.stringify(song)}, [
+    Alt("lrclib:1", "Some Song · Someone (LRCLIB)", "[00:01.20]First line here\\n[00:04.70]Second line\\n[00:08.40]Third line", fit=90, match=95).to_dict(),
+    Alt("lrclib:2", "Some Song (live) · Someone (LRCLIB)", "[00:02.00]First line, live\\n[00:06.00]Second line\\n", fit=60, match=80).to_dict()])
+st.close()
+`);
   const env = { ...process.env, APPDATA: path.join(tmp, 'appdata'), XDG_CONFIG_HOME: path.join(tmp, 'appdata'),
     LOCALAPPDATA: path.join(tmp, 'la'), MSL_PYTHON: PY, MSL_HIDDEN: process.env.MSL_SHOW ? '' : '1' };
   if (process.platform === 'win32' && process.env.APPDATA && !process.env.PYTHONUSERBASE) {
@@ -71,6 +81,10 @@ conftest.write_lrc(${JSON.stringify(path.join(music, 'Some Song.lrc'))}, "[ti:So
     const st = await page.evaluate(() => window.app.player.st);
     assert.deepEqual(st.new_lines.map((l) => l[0]), [1, 4.5, 8.2]);
     assert.deepEqual(st.checkpoints, [1, 8.2]);
+    // the alternatives have timelines of their own, between Aligned and Edited
+    assert.equal(st.alts.length, 2);
+    assert.deepEqual(await page.evaluate(() => window.app.player.laneKeys), ['cur', 'new', 'aligned', 'alt0', 'alt1', 'edit']);
+    assert.equal(await page.evaluate(() => window.app.player.lanes.alt1.length), 2);
     assert.ok(await page.isVisible('text=Apply: embed into 1 file(s)'));
     await page.waitForTimeout(300);
     await shot('2-review');
@@ -108,7 +122,7 @@ conftest.write_lrc(${JSON.stringify(path.join(music, 'Some Song.lrc'))}, "[ti:So
     const geo = await page.evaluate(() => {
       const p = window.app.player, b = p.lanes.edit[0];
       const r = p.sc.getBoundingClientRect();
-      return { x: r.left + p.scX(b.words[1][0]), y: r.top + 121 + 8, to: r.left + p.scX(b.words[1][0] + 0.3), w0: b.words[1][0] };
+      return { x: r.left + p.scX(b.words[1][0]), y: r.top + p.SC.lanes.edit + 8, to: r.left + p.scX(b.words[1][0] + 0.3), w0: b.words[1][0] };
     });
     await page.mouse.move(geo.x, geo.y);
     await page.mouse.down();
@@ -116,12 +130,67 @@ conftest.write_lrc(${JSON.stringify(path.join(music, 'Some Song.lrc'))}, "[ti:So
     await page.mouse.up();
     await until(page, (w0) => Math.abs(window.app.player.lanes.edit[0].words[1][0] - (w0 + 0.3)) < 0.06, geo.w0);
     assert.ok((await page.evaluate(() => window.app.player.st.word_rows))['0']);
+
+    // push: drag "line" past "here" — "here" is pushed along instead of blocking it
+    const before = await page.evaluate(() => window.app.player.lanes.edit[0].words.map((w) => w[0]));
+    const push = await page.evaluate((w) => {
+      const p = window.app.player, r = p.sc.getBoundingClientRect();
+      return { x: r.left + p.scX(w[1]), y: r.top + p.SC.lanes.edit + 8, to: r.left + p.scX(w[2] + 0.4) };
+    }, before);
+    await page.mouse.move(push.x, push.y);
+    await page.mouse.down();
+    await page.mouse.move(push.to, push.y, { steps: 6 });
+    await page.mouse.up();
+    await until(page, (w) => window.app.player.lanes.edit[0].words[2][0] > w[2] + 0.3, before);
+    // Ctrl+Z undoes it, Ctrl+Y does it again, Ctrl+Z again
+    const same = (w) => window.app.player.lanes.edit[0].words.every((x, i) => Math.abs(x[0] - w[i]) < 0.02);
+    await page.click('#review .ptitle');
+    await page.keyboard.press('Control+z');
+    await until(page, same, before);
+    await page.keyboard.press('Control+y');
+    await until(page, (w) => window.app.player.lanes.edit[0].words[2][0] > w[2] + 0.3, before);
+    await page.keyboard.press('Control+z');
+    await until(page, same, before);
+    assert.ok(await page.evaluate(() => window.app.player.st.can_redo));
+
+    // Ctrl+drag a line's start: its words are scaled with it (not left where they were)
+    const sc = await page.evaluate(() => {
+      const p = window.app.player, b = p.lanes.edit[0], r = p.sc.getBoundingClientRect();
+      return { x: r.left + p.scX(b.start), y: r.top + p.SC.lanes.edit + 8, to: r.left + p.scX(b.start + 0.5), start: b.start, end: b.end,
+        offs: b.words.map((w) => w[0] - b.start) };
+    });
+    await page.mouse.move(sc.x, sc.y);
+    await page.keyboard.down('Control');
+    await page.mouse.down();
+    await page.mouse.move(sc.to, sc.y, { steps: 6 });
+    await page.mouse.up();
+    await page.keyboard.up('Control');
+    await until(page, (s) => Math.abs(window.app.player.lanes.edit[0].start - (s.start + 0.5)) < 0.03, sc);
+    const scaled = await page.evaluate(() => { const b = window.app.player.lanes.edit[0]; return b.words.map((w) => w[0] - b.start); });
+    const k = (sc.end - sc.start - 0.5) / (sc.end - sc.start);
+    assert.ok(Math.abs(scaled[1] - sc.offs[1] * k) < 0.06, `scaled ${scaled} from ${sc.offs} × ${k}`);
+    await page.click('#review .ptitle');
+    await page.keyboard.press('Control+z');
+    await until(page, same, before);
     await shot('3-words');
+
+    // the needle leaves a mark where it stopped; scrubbing away keeps it, Backspace goes back to it
+    await page.evaluate(() => { window.app.player.audio.seek(2.0); });
+    await page.keyboard.press(' ');
+    await page.waitForTimeout(500);
+    await page.keyboard.press(' ');
+    const stop = await page.evaluate(() => window.app.player.lastStop);
+    assert.ok(stop > 2.1 && stop < 4, `stopped at ${stop}`);
+    await page.evaluate(() => { window.app.player.seek(0.3); });
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.app.player.lastStop), stop);
+    await page.keyboard.press('Backspace');
+    await until(page, (t) => Math.abs(window.app.player.pos() - t) < 0.01, stop);
 
     // drag a lyric in Edited (select, then move it later)
     const mv = await page.evaluate(() => {
       const p = window.app.player, r = p.ov.getBoundingClientRect();
-      return { x: r.left + p.ovX(9.0), y: r.top + 80 + 5, to: r.left + p.ovX(9.0) + 10 };
+      return { x: r.left + p.ovX(9.0), y: r.top + p.OV.lanes.edit + 5, to: r.left + p.ovX(9.0) + 10 };
     });
     await page.mouse.click(mv.x, mv.y);
     await page.mouse.move(mv.x, mv.y);
@@ -141,6 +210,16 @@ print(TagFile(${JSON.stringify(song)}).read().lyrics[0])`);
     assert.match(written, /\[00:05\.00\]Second line/);
     assert.match(written, /\[00:01\.00\]<00:01\.00>First <00:02\.3[0-9]>line/);
 
+    // choose an alternative from the Alternatives menu: it's written as it is
+    await page.click('text=Alternatives (2) ▾');
+    await page.hover('.menu .mi >> text=Alt 2');
+    await page.click('.menu >> nth=1 >> text=Use as they are');
+    await until(page, () => (window.app.player.st.choice.level || '').startsWith('alt:'), null, 10000);
+    assert.match(await page.evaluate(() => window.app.player.btnAlts.textContent), /✓ {2}Alt 2/);
+    // and can be hidden: Edited sits right under Aligned again
+    await page.click('text=Show alternatives');
+    await until(page, () => window.app.player.laneKeys.length === 4);
+
     // dark mode
     await page.click('#dark-switch');
     await until(page, () => document.documentElement.dataset.theme === 'dark');
@@ -150,6 +229,7 @@ print(TagFile(${JSON.stringify(song)}).read().lyrics[0])`);
     await shot('5-find-dark');
     assert.deepEqual(errors, []);
   } finally {
+    if (errors.length) console.log('# page errors:\n' + errors.join('\n'));
     await app.close();
   }
   // the session was saved on close

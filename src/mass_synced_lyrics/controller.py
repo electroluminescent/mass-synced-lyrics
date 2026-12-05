@@ -110,6 +110,8 @@ class Backend:
         self.find_state = {"running": False, "status": "Ready.", "value": 0, "max": 1, "busy": False,
                            "csv": False}
         self._closed = False
+        self._alt_worker = None
+        self._alt_cancel = threading.Event()
         self.loop.after(30000, self._autosave_session)
 
     # ================================================================ plumbing
@@ -188,6 +190,11 @@ class Backend:
                 v = snap5(v, *SNAP[k])
             elif k in ("collection", "list_columns"):
                 v = list(v or [])
+            elif k == "alt_lyrics":
+                try:
+                    v = max(0, min(10, int(v)))
+                except (TypeError, ValueError):
+                    continue
             elif k in ("checkpoint_seconds",):
                 try:
                     v = max(0.1, float(v))
@@ -201,6 +208,8 @@ class Backend:
             self.refresh_apply_bar()
         if "output_mode" in changed:
             self.review.reload()
+        if "show_alts" in changed:
+            self.review.changed()
         if changed & {"tidy_trim", "tidy_quotes"} and self.review.song is not None:
             self.review._recompute()
         if "ripple" in changed:
@@ -557,6 +566,54 @@ class Backend:
         svc = self._align_service(create=False)
         if svc is not None:
             svc.prioritize(paths)
+
+    def rpc_rows_pull_alternatives(self, songs: list[str], n: int) -> dict:
+        """Pull n versions of each song's lyrics from LRCLIB (in the background), best aligned first."""
+        songs = list(songs or [])
+        n = max(1, min(10, int(n or 1)))
+        if not songs:
+            return {"info": "Select songs in the Review & player list first."}
+        if self._alt_worker is not None and self._alt_worker.is_alive():
+            return {"info": "Still pulling lyrics for other songs (see the top of the window)."}
+        s = dataclasses.replace(self.settings)
+        cancel = self._alt_cancel = threading.Event()
+        self.activity.set("pull", "Pulling lyrics", 0, len(songs), detail=f"0 of {len(songs)}", stop="pull")
+
+        def work():
+            from . import ai_align, alternatives, user_agent
+            from . import fit as fitmod
+            from .providers import HttpClient, LrclibClient
+            from .state import State
+            from .tags import TagFile
+            from .paths import to_long_path
+            client = LrclibClient(HttpClient(user_agent(), s.requests_per_minute, cancel))
+            st = State(s.resolved_state_db())
+            try:
+                for i, p in enumerate(songs):
+                    if cancel.is_set():
+                        break
+                    try:
+                        tf = TagFile(to_long_path(p))
+                        meta, dur = tf.read(), tf.duration
+                        excl = [c[1] for c in st.get_candidates(p).values()]
+                        pend = st.get_pending(p)
+                        if pend:
+                            excl.append(pend[2])
+                        peaks = fitmod.peaks_for(display_path(p)) if s.fit_audio else None
+                        tr = st.latest_transcript(p, ai_align.file_sig(p))
+                        alts = alternatives.pull(client, meta, dur, n, peaks, tr, excl) if meta.title else []
+                        st.set_alternatives(p, [a.to_dict() for a in alts])
+                        msg = (f"{len(alts)} version(s); best: {alts[0].scores()}" if alts else "no other versions")
+                    except Exception as ex:
+                        msg = f"failed: {type(ex).__name__}: {ex}"
+                    self.events_put({"type": "pull_progress", "path": p, "done": i + 1, "total": len(songs),
+                                     "msg": msg})
+            finally:
+                st.close()
+                self.events_put({"type": "pull_done"})
+        self._alt_worker = threading.Thread(target=work, daemon=True)
+        self._alt_worker.start()
+        return {"started": True}
 
     def rpc_cache_clear(self, songs: list[str]) -> dict:
         from .state import State
@@ -946,6 +1003,9 @@ class Backend:
             self.rpc_align_stop()
         elif stop == "autoalign":
             self.review.cancel_auto_align()
+        elif stop == "pull":
+            self._alt_cancel.set()
+            self.activity.set("pull", detail="stopping…")
 
     # ================================================================ events from the workers
     def _track_activity(self, e: dict) -> None:
@@ -993,13 +1053,23 @@ class Backend:
                              None if state_key(e["path"]) in self.rows.rows else "searching")
         elif t == "align_slow":
             self.log(e["message"])
+        elif t == "pull_progress":
+            self.activity.set("pull", value=e["done"], maximum=e["total"], detail=f"{e['done']} of {e['total']}")
+            self.log(f"Alternative lyrics: {display_path(e['path'])} — {e['msg']}")
+            if self.review.song is not None and self.review.song.path == state_key(e["path"]):
+                self.review.reload()
+        elif t == "pull_done":
+            self.activity.done("pull")
         elif t == "align_song_start":
             self.rows.set_op(e["path"], "align", "busy")
             self.align_tick()
         elif t in ("apply_file_start", "restore_file_start"):
             self.rows.set_op(e["path"], "save", "busy")
         elif t == "align_raw":
-            self.review.align_result(e)
+            if isinstance(e.get("token"), tuple) and e["token"][:1] == ("rank",):
+                self.review.rank_result(e)
+            else:
+                self.review.align_result(e)
         elif t in ("align_progress", "align_error", "align_idle"):
             self._align_event(e)
         elif t == "ai_installed":
@@ -1176,7 +1246,7 @@ RV_METHODS = {
     "resize_begin", "resize", "resize_end", "next_line_to_needle", "note", "auto_align", "cancel_auto_align",
     "add_checkpoint", "delete_checkpoint", "default_checkpoints", "use_level", "apply", "lock", "clear",
     "search_lrclib", "set_ripple", "set_word_time", "time_words", "clear_word_times", "next_word_to_needle",
-    "check_vocals",
+    "check_vocals", "undo", "redo", "word_begin", "word_end", "pull_alternatives", "use_alt", "edit_alt",
 }
 
 RPC = {
@@ -1189,7 +1259,7 @@ RPC = {
     "rows.get": "rpc_rows_get", "rows.add": "rpc_rows_add", "rows.remove": "rpc_rows_remove",
     "rows.load_earlier": "rpc_rows_load_earlier", "rows.cycle": "rpc_rows_cycle",
     "rows.cycle_many": "rpc_rows_cycle_many", "rows.set_choice": "rpc_rows_set_choice",
-    "rows.reset": "rpc_rows_reset", "prioritize": "rpc_prioritize", "cache.clear": "rpc_cache_clear",
+    "rows.reset": "rpc_rows_reset", "rows.pull_alternatives": "rpc_rows_pull_alternatives", "prioritize": "rpc_prioritize", "cache.clear": "rpc_cache_clear",
     "ai.toggle": "rpc_ai_toggle", "ai.install": "rpc_ai_install", "ai.state": "rpc_ai_state",
     "align.command": "rpc_align_command", "align.stop": "rpc_align_stop",
     "align.error_choice": "rpc_align_error_choice", "activity.stop": "rpc_activity_stop",

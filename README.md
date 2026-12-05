@@ -92,9 +92,10 @@ Click the **Match** or **Fit** header for two sliders, both in 5 % steps. One hi
 
 **Player:**
 
-- **Overview waveform** of the whole song, with the four timelines under it (see *Timelines* below). Each bar spans the time its line is shown. Word timings appear as divisions inside a bar, and the playing line lights up.
+- **Overview waveform** of the whole song, with the timelines under it (see *Timelines* below). Each bar spans the time its line is shown. Word timings appear as divisions inside a bar, and the playing line lights up.
 - **Scrolling waveform** that moves past a fixed red playhead (8 s view), with line text, progress through the line, and the current word.
 - Seeks and scrubbing glide with a 0.2 s ease.
+- **Where you stopped:** pausing (or the song ending) leaves a dashed blue mark at the needle in both waveforms. It stays when you scrub or click elsewhere, until you play and stop again; **Backspace** jumps back to it.
 - **Time rulers** under both waveforms show where you are.
 - **Hovering** over a waveform shows the current and new lyric at that point.
 - **Click a waveform to jump there; drag it to scrub.**
@@ -106,18 +107,19 @@ Click the **Match** or **Fit** header for two sliders, both in 5 % steps. One hi
   - **`** (or **~**) plays the next checkpoint in the song after the needle, then wraps round to the first.
   - Each plays ± the checkpoint length (default 1.0 s), then stops, or repeats if *Loop* is ticked.
   - Defaults are the start of the first and of the last lyric. Your own checkpoints are saved per song; *Reset points* restores the defaults.
-- **Mix / 🎤 Vocals:** play the song as it is, or only its vocals: easier to hear where each line and word starts. The vocals are the ones the GPU aligner isolated (Demucs), kept for the player (Opus, about 3 MB per song, in `%LOCALAPPDATA%\mass-synced-lyrics\vocals`), so the switch is available for songs aligned on the GPU from 2.0.0 on. The timing is the same as the song's. *Clear cached data* removes them.
+- **Mix / 🎤 Vocals:** play the song as it is, or only its vocals: easier to hear where each line and word starts. The vocals are the ones the GPU aligner isolated (Demucs), kept for the player (Opus, about 3 MB per song, in `%LOCALAPPDATA%\mass-synced-lyrics\vocals`), so the switch is available for songs aligned on the GPU from 2.0.0 on. The timing is the same as the song's, and the waveforms show the vocals (purple) while they play. *Clear cached data* removes them.
 - **Volume slider** next to the play button, on a logarithmic (decibel) scale so most of its travel covers the quieter range. Click the **%** to type a level, or use the mouse wheel over the slider. **Space** plays and pauses. Number keys and Space work unless you are typing in an editable box.
 
-**Lyrics panes:** current lyrics on the left, a choice of new lyrics on the right: what Find found, sidecars, collection matches, LRCLIB (cached or *Search LRCLIB*), the current lyrics (to re-time them), the original lyrics, or *No lyrics*. The panes scroll together, keep the playing line centred, and animate smoothly. Click a line to jump to it.
+**Lyrics panes:** current lyrics on the left, a choice of new lyrics on the right: what Find found, sidecars, collection matches, LRCLIB, the alternatives (see below), the current lyrics (to re-time them), the original lyrics, or *No lyrics*. The panes scroll together, keep the playing line centred, and animate smoothly. Click a line to jump to it.
 
 - **What to write**, under the Edited pane: **Keep current**, **Use found** (with its Match %), **⚡ Use aligned** (with the % of words the GPU heard) or **✎ Use edited**. The one Apply will use is **green with a ✓**. By default it's the most worked-on level: Edited once you change something there (it becomes the choice by itself, a moment after you stop), else Aligned if the song was aligned, else Found.
 - *Reset to default* removes your choice for the song.
+- **Undo / Redo** (beside Offset, or **Ctrl+Z** and **Ctrl+Y** / **Ctrl+Shift+Z**): every change to the timing — moving, stretching, typing a time, pins, word times, inserting or deleting lines, bringing lyrics down, Auto-align — can be undone, up to 200 steps per song. Typing an offset or stretch counts as one step. Choosing other lyrics in the box above starts the history over.
 - **Right-click a line** in the Edited pane to **insert a line before / after** it or **delete** it. This changes only the Edited lyrics; Found keeps the lines as found.
 
 **Word timing** (word-synced lyrics): in the scrolling waveform, each word of an Edited line is marked with a small white handle at its start.
 
-- **Drag a word mark** to move where that word starts. It stays between the words around it and inside its line; the words you placed are marked yellow, and a line with word times of yours shows *·w* in the Edited pane.
+- **Drag a word mark** to move where that word starts. Dragging it into the next word **pushes** that word (and the ones after it) along, keeping a small gap, instead of stopping at it; dragging back brings them back to where they were. Words stay inside their line; the words you placed are marked yellow, and a line with word times of yours shows *·w* in the Edited pane.
 - Words move with their line when the line is moved, stretched or re-timed.
 - **Right-click a line** (in the Edited pane or the Edited timeline) → **Time this line's words** gives every word a time of its own, shared out by length over the line, to adjust from there. This also works for lyrics that were never word-synced. **Clear my word times on this line** goes back to the aligner's word times (or none).
 - **Shift+click the target button** above the needle (or right-click the Edited timeline → *Next word starts at the needle*): the next word in the line being sung starts at the needle. Play, pause where a word starts, press it.
@@ -154,6 +156,7 @@ Click the **Match** or **Fit** header for two sliders, both in 5 % steps. One hi
 - **Current:** the song's lyrics now (gold).
 - **Found:** the lyrics as found (green).
 - **⚡ Aligned:** where the GPU placed them (purple, brighter where it heard them more surely). Shown once the song was aligned (while finding, from the Align menu, or with Auto-align).
+- **Alt 1, Alt 2, …:** alternative versions of the lyrics (teal), best aligned first; see *Alternative lyrics*.
 - **✎ Edited:** what *Use edited* writes (blue): everything you moved, stretched, typed or brought down. Lines taken from Aligned are indigo, times you set light blue, lines that only moved along mid blue. It is the only timeline you can change.
 
 **Selecting lyrics in a timeline:** click a bar to select it (and jump there), **Ctrl+click** to add or remove bars, or **drag along a timeline** to select every bar in that range. A selection is always in one timeline. Ctrl+click on a bar selects; Ctrl+click on the overview's waveform still adds a checkpoint.
@@ -161,8 +164,15 @@ Click the **Match** or **Fit** header for two sliders, both in 5 % steps. One hi
 **Bringing lyrics down:** drag selected bars from **Found** or **Aligned** down onto **Edited**: those lyrics take the times (and the aligner's gaps) of the timeline they came from.
 
 **In Edited:** drag selected bars left or right to move them: each moves whole (start and end), the lyrics attached after it (no gap in between) are stretched or squeezed up to the next gap or the end of the song, which stay put, and the lyric before ends where the moved one now starts. A gap right after a moved lyric moves with it. **Stretch** a lyric by its handles in the scrolling waveform (the cursor changes on a handle):
-- Every lyric has a handle at its **start**: dragging it moves only that lyric's start.
+- Every lyric has a handle at its **start**: dragging it moves only that lyric's start (its words keep their distance from it).
+- Hold **Ctrl** while you start dragging a handle to **scale** the lyric instead: its words are spread over the new length in the same proportions.
 - A lyric has a handle at its **end** only when a gap (an empty line) or the end of the song follows it: dragging it moves the gap. Nothing after it moves until the gap is used up.
+
+**Alternative lyrics** (like Feishin's lyric sources): several versions of a song's lyrics from LRCLIB, each with a timeline of its own, ranked by how well it lines up with the song. With what the GPU heard (any alignment of the song), by how many of the lyric's words were heard being sung and how close each line is to when it was heard; otherwise by Fit and Match. The scores show on hover and in the menus (*heard 92% ±0.3s · fit 95% · match 97%*).
+- **Find:** set **Alternative lyrics per song** (0–10, Options on the Find lyrics tab) to pull that many for every song found online. 0 (the default) pulls none.
+- **One song or a selection:** right-click it in the list → **Pull alternative lyrics…** and give the number, or in the player type the number beside **Pull lyrics** and press it. When GPU alignment is on and the song hasn't been heard yet, the GPU listens to it once to rank them.
+- **Choose one:** **Alternatives ▾** (beside *Use edited*) or right-click its timeline or label: **Use as they are** writes it with its own timing; **✎ Edit these lyrics** puts it in Edited to adjust (its timing shows in Found); **⚡ Auto-align these** does that and aligns it on the GPU. They're also in the box above the Edited pane. The chosen one shows **✓ Alt N**.
+- **Show alternatives** (beside *Pull lyrics*) hides or shows their timelines. *Clear cached data* forgets them.
 
 The timelines and the Edited list follow every change live, whether it comes from you or from the aligner. Hover over a timeline to see each one's line there, the aligner's certainty, and how the Edited line got its time.
 

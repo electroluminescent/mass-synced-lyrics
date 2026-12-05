@@ -853,3 +853,137 @@ def test_isolated_vocals_are_kept_for_the_player(settings, monkeypatch):
     b.call("cache.clear", songs=[keys[0]])
     assert not ai_align.find_vocals(keys[0])
     b.close()
+
+
+ALT_GOOD = "[00:02.00]Other first\n[00:05.00]Other second\n[00:08.00]Third line here"      # as the fake GPU hears it
+ALT_LATE = "[00:04.00]Other first\n[00:07.00]Other second\n[00:09.50]Third line here"
+ALT_WRONG = "[00:01.00]Completely different words\n[00:04.00]Nothing like the song\n[00:07.00]At all really"
+
+
+def _alt_records():
+    return [record(synced=ALT_LATE, rid=11, album="Live"), record(synced=ALT_WRONG, rid=12),
+            record(synced=ALT_GOOD, rid=13, album="Other Album"), record(synced=THREE, rid=14)]
+
+
+def test_alternative_lyrics_are_ranked_by_what_was_heard_then_by_fit():
+    from mass_synced_lyrics import alternatives
+    from mass_synced_lyrics.tags import Meta
+
+    meta = Meta(title="Some Song", artist="Some Artist", album="Some Album")
+    client = FakeLrclib(_alt_records())
+    heard = [[" Other", 2.0, 2.4, 0.9], [" first", 2.5, 2.9, 0.9], [" Other", 5.0, 5.4, 0.9], [" second", 5.5, 6, 0.9],
+             [" Third", 8.0, 8.3, 0.9], [" line", 8.4, 8.7, 0.9], [" here", 8.8, 9.0, 0.9]]
+    alts = alternatives.pull(client, meta, 12.0, 5, None, heard, exclude=[THREE])
+    assert [a.key for a in alts][:2] == ["lrclib:13", "lrclib:11"]          # heard at its own times first
+    assert len(alts) == 3 and alts[0].heard == 100 and alts[0].offset == 0.0 and alts[-1].key == "lrclib:12"
+    assert alts[1].offset == pytest.approx(2.0, abs=0.01) and "heard 100%" in alts[0].scores()
+    assert len(alternatives.pull(client, meta, 12.0, 2, None, heard)) == 2      # n of them
+    plain = alternatives.pull(client, meta, 12.0, 5)                          # nothing heard yet: fit and match
+    assert all(a.heard is None for a in plain) and len(plain) == 4
+    again = alternatives.rerank(plain, heard)
+    assert again[0].key == "lrclib:13"
+    assert alternatives.from_dicts([a.to_dict() for a in again])[0].text == ALT_GOOD
+
+
+def test_find_pulls_alternatives_and_the_player_offers_them(settings, monkeypatch):
+    from mass_synced_lyrics import providers
+    from mass_synced_lyrics.state import State
+
+    p = make_track(os.path.join(settings.music_folder, "a.flac"), "flac")
+    settings.dry_run = True
+    settings.alt_lyrics = 3
+    Engine(settings, lambda e: None, lrclib=FakeLrclib([record(synced=THREE)] + _alt_records()[:3])).run()
+    settings.dry_run = False
+    st = State(settings.resolved_state_db())
+    assert len(st.get_alternatives(p)) == 3
+    st.close()
+    b = new_backend(settings)
+    k = state_key(p)
+    b.app.rows.add_row(k, "proposed", "lrclib", "Some Artist", "Some Song", "", "found", "online")
+    rv = b.open_song(k)
+    v = rv.view()
+    assert len(v["alts"]) == 3 and all(a["bars"] and a["cand"] >= 0 for a in v["alts"])
+    assert any(c.key == "alt:lrclib:13" for c in rv.cands)
+    # write one as it is: the choice shows it
+    b.rv_call("use_alt", "lrclib:13")
+    assert b.pump(lambda: rv.current_level()[0] == "alt:lrclib:13")
+    assert b.app.rows.rows[k]["choice"] and rv.view()["choice"]["level"] == "alt:lrclib:13"
+    # or edit it: it becomes the lyrics in Edited
+    b.rv_call("edit_alt", "lrclib:11")
+    assert lrc.same_lyrics(rv.cand.text, ALT_LATE)
+    # pull more for this song (LRCLIB stands in), then the GPU ranks them by what it hears
+    _fake_gpu(monkeypatch)
+    monkeypatch.setenv("FAKE_TRANSCRIPT", "1")
+    b.app.settings.ai_align = True
+    monkeypatch.setattr(providers, "LrclibClient", lambda http: FakeLrclib(_alt_records()))
+    b.rv_call("select_candidate", 0)
+    assert b.rv_call("pull_alternatives", 4) == ""
+    ok = b.pump(lambda: not rv._alt_job and rv._rank_req is None and rv.alts and rv.alts[0].heard is not None, 30)
+    assert ok, (rv.ai_note, rv._alt_job, rv._rank_req, [(a.key, a.heard) for a in rv.alts], b.log_text()[-800:])
+    assert rv.alts[0].key == "lrclib:13" and "Ranked by what the GPU heard" in rv.ai_note
+    # several songs at once from the list
+    b.call("rows.pull_alternatives", songs=[k], n=2)
+    assert b.pump(lambda: not b.app.activity.is_active("pull"), 30)
+    assert "Alternative lyrics:" in b.log_text()
+    st = State(settings.resolved_state_db())
+    assert len(st.get_alternatives(p)) == 2 and st.get_alternatives(p)[0]["heard"] is not None
+    st.close()
+    b.call("cache.clear", songs=[k])
+    st = State(settings.resolved_state_db())
+    assert st.get_alternatives(p) == []
+    st.close()
+    b.close()
+
+
+def test_undo_redo_word_push_and_ctrl_scaling(settings):
+    b, rv, keys = _open(settings)
+    assert rv.view()["can_undo"] == 0
+    b.rv_call("set_line_time", 1, 5.5)
+    b.rv_call("set_line_time", 2, 7.5)
+    assert [t for t, _ in rv.new_lines] == [0.5, 5.5, 7.5]
+    assert b.rv_call("undo") == "undo"
+    assert [t for t, _ in rv.new_lines] == [0.5, 5.5, 7.0]
+    b.rv_call("undo")
+    assert [t for t, _ in rv.new_lines] == [0.5, 5.0, 7.0] and not rv.pins
+    assert b.rv_call("undo") == ""                                   # nothing more
+    b.rv_call("redo")
+    assert [t for t, _ in rv.new_lines] == [0.5, 5.5, 7.0] and rv.view()["can_redo"] == 1
+    # typing an offset is one step
+    for ms in (100, 200, 300):
+        b.rv_call("set_timing", ms, 100)
+    b.rv_call("undo")
+    assert rv.offset == 0 and [t for t, _ in rv.new_lines] == [0.5, 5.5, 7.0]
+    # lines inserted or deleted come back too
+    b.rv_call("delete_line", 0)
+    b.rv_call("undo")
+    assert [x for _, x in rv.new_lines][0] == "Other first"
+    # words: dragging one pushes the next along, and they come back when dragged back
+    b.rv_call("time_words", 2)                                       # Third line here, 7.0 … ~9.5
+    w0 = [round(w[0], 2) for w in rv.lane_bars["edit"][2].words]
+    b.rv_call("word_begin", 2, 1)
+    b.rv_call("set_word_time", 2, 1, w0[2] + 0.4)                    # past "here"
+    w1 = [round(w[0], 2) for w in rv.lane_bars["edit"][2].words]
+    assert w1[1] == pytest.approx(w0[2] + 0.4, abs=0.01) and w1[2] >= w1[1] + 0.049
+    b.rv_call("set_word_time", 2, 1, w0[1])                          # back: "here" returns
+    w2 = [round(w[0], 2) for w in rv.lane_bars["edit"][2].words]
+    assert w2 == w0
+    b.rv_call("set_word_time", 2, 1, 6.0)                            # never before the line or its first word
+    assert rv.lane_bars["edit"][2].words[1][0] == pytest.approx(7.05, abs=0.01)
+    b.rv_call("word_end")
+    b.rv_call("undo")
+    assert [round(w[0], 2) for w in rv.lane_bars["edit"][2].words] == w0
+    # Ctrl while stretching a line's start: its words are scaled, not just moved
+    bar = rv.lane_bars["edit"][2]
+    rel = [(w[0] - bar.start) / (bar.end - bar.start) for w in bar.words]
+    b.rv_call("resize_begin", 2, "start", True)
+    b.rv_call("resize_end", 6.0)
+    nb = rv.lane_bars["edit"][2]
+    assert nb.start == pytest.approx(6.0) and nb.end == pytest.approx(bar.end)
+    assert [(w[0] - nb.start) / (nb.end - nb.start) for w in nb.words] == pytest.approx(rel, abs=0.01)
+    b.rv_call("undo")
+    assert rv.lane_bars["edit"][2].start == pytest.approx(7.0)
+    b.rv_call("resize_begin", 2, "start")                            # without Ctrl the words keep their spacing
+    b.rv_call("resize_end", 6.0)
+    nb = rv.lane_bars["edit"][2]
+    assert nb.words[1][0] - nb.start == pytest.approx(bar.words[1][0] - bar.start, abs=0.02)
+    b.close()

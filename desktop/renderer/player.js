@@ -1,7 +1,7 @@
 // Review & player: transport, the overview and scrolling timelines (Current, Found, Aligned, Edited), checkpoints,
 // timing controls, Auto-align, the lyric panes and the choice of what to write. The backend keeps the logic
 // (review_session.py); this draws its state, plays the audio and turns mouse and keys into its actions.
-import { AudioPlayer } from './audio.js';
+import { AudioPlayer, bufferPeaks } from './audio.js';
 import { $, alertBox, debounce, el, fmtClock, fmtTime, fmtTs, hideTip, hint, menu, promptBox, showTip } from './ui.js';
 
 const GPU = '⚡', HAND = '✎';
@@ -11,8 +11,21 @@ const ON = { cur: '#ffd27a', new: '#8ff0c0', aligned: '#d58cff', edit: '#bcd8ff'
 const LABEL_COLOR = { cur: '#a7782a', new: '#2f8a5f', aligned: '#d58cff', edit: '#7db7ff' };
 const LANES = ['cur', 'new', 'aligned', 'edit'];
 const LANE_LABEL = { cur: 'Current', new: 'Found', aligned: GPU + ' Aligned', edit: HAND + ' Edited' };
-const OV = { lanes: { cur: 44, new: 56, aligned: 68, edit: 80 }, h: 10, ruler: 92, height: 108, mid: 20, amp: 18 };
-const SC = { lanes: { cur: 64, new: 83, aligned: 102, edit: 121 }, h: 17, ruler: 140, height: 156, mid: 30, amp: 27 };
+const OV0 = { top: 44, step: 12, h: 10, mid: 20, amp: 18 };     // overview: lanes from y=44, 12 px apart
+const SC0 = { top: 64, step: 19, h: 17, mid: 30, amp: 27 };     // scrolling view
+const ALT_ON = '#8fe8ee', ALT_LABEL = '#2f9aa3', LAST_STOP = '#4cc2ff';
+const onColor = (k) => ON[k] || ALT_ON;
+const labelColor = (k) => LABEL_COLOR[k] || ALT_LABEL;
+const laneName = (k) => LANE_LABEL[k] || `Alt ${Number(k.slice(3)) + 1}`;
+const isAlt = (k) => k.startsWith('alt');
+
+function makeGeo(base, keys) {
+  const g = { lanes: {}, h: base.h, mid: base.mid, amp: base.amp };
+  keys.forEach((k, i) => { g.lanes[k] = base.top + i * base.step; });
+  g.ruler = base.top + keys.length * base.step;
+  g.height = g.ruler + 16;
+  return g;
+}
 const WINDOW = 8.0;          // seconds shown in the scrolling view
 const ANIM = 0.2;            // seconds for eased jumps
 const EDGE_PX = 6;
@@ -68,6 +81,12 @@ export class Player {
     this.drag = null;
     this.ovCache = null;
     this.audioNote = '';
+    this.laneKeys = [...LANES];
+    this.OV = makeGeo(OV0, this.laneKeys);
+    this.SC = makeGeo(SC0, this.laneKeys);
+    this.lastStop = null;        // where the needle last stopped playing (kept when you scrub away)
+    this.vocalPeaks = null;      // the waveform of the vocals, once they're loaded
+    this.audio.onStop = (t) => { this.lastStop = t; };
     this.build();
     requestAnimationFrame(() => this.tick());
   }
@@ -163,8 +182,11 @@ export class Player {
     this.btnAIMenu.style.width = '28px';
     this.btnAIMenu.style.padding = '0';
     this.vAINote = el('div', { class: 'caption' });
+    this.btnUndo = B('↶ Undo', () => this.call('undo'), 'Undo the last change to the timing (Ctrl+Z).', 'small');
+    this.btnRedo = B('↷ Redo', () => this.call('redo'), 'Redo what you undid (Ctrl+Y or Ctrl+Shift+Z).', 'small');
     const card = el('div', { class: 'card timing' },
       el('div', { class: 'row' }, el('span', { text: 'Offset (ms)' }), this.inOffset, el('span', { text: 'Stretch (%)' }), this.inStretch,
+        this.btnUndo, this.btnRedo,
         B('Stretch to song length', () => this.stretchToLength(), "Scale the timing by this song's length ÷ the length of the version the lyrics were made for (from LRCLIB or the [length:] tag; asks if unknown).", 'small'),
         this.vAnchors),
       el('div', { class: 'row' },
@@ -202,14 +224,33 @@ export class Player {
       this.choice[k] = B(k, () => this.call('use_level', k), h);
       choiceRow.append(this.choice[k]);
     }
+    this.btnAlts = B('Alternatives ▾', () => {
+      const r = this.btnAlts.getBoundingClientRect();
+      const alts = (this.st && this.st.alts) || [];
+      menu(alts.length ? alts.map((a, i) => ({ label: `Alt ${i + 1}  ·  ${a.scores}  ·  ${a.label}`,
+        sub: [{ label: 'Use as they are', action: () => this.call('use_alt', a.key) },
+          { label: HAND + ' Edit these lyrics', action: () => this.call('edit_alt', a.key) },
+          { label: GPU + ' Auto-align these', action: async () => { await this.call('edit_alt', a.key); this.autoAlign(false); } }] }))
+        : [{ label: 'No alternatives yet: Pull lyrics below', disabled: true }], r.left, r.bottom + 2);
+    }, 'Other versions of these lyrics (pulled from LRCLIB), best aligned first: write one as it is, edit it or auto-align it.');
+    choiceRow.append(this.btnAlts);
     this.newPane.append(el('div', { class: 'row' }, this.btnShowCur, el('h2', { text: HAND + ' Edited', style: { margin: 0 } }), this.cand),
       this.vFit, this.newList, choiceRow);
     this.panes = el('div', { class: 'panes' }, this.curPane, this.newPane);
     this.vChoiceNote = el('span', { class: 'muted grow' });
+    this.inAltN = el('input', { type: 'number', min: 1, max: 10, step: 1, value: this.s.alt_lyrics || 5, style: { width: '52px' },
+      hint: 'How many versions of the lyrics to pull for this song.' });
+    this.btnPull = B('Pull lyrics', async () => {
+      const n = Math.max(1, Math.min(10, Math.round(Number(this.inAltN.value) || 5)));
+      const m = await this.call('pull_alternatives', n);
+      if (m) alertBox(m);
+    }, "Pull this many versions of this song's lyrics from LRCLIB and rank them by how well they align (by what the GPU hears when it's on). Each gets a timeline of its own and shows under Alternatives.", 'small');
+    this.swAlts = el('label', { class: 'switch', hint: 'Show a timeline for each alternative version of the lyrics.' },
+      el('input', { type: 'checkbox', checked: this.s.show_alts !== false, onchange: (e) => this.app.setSetting({ show_alts: e.target.checked }) }), 'Show alternatives');
     const act = el('div', { class: 'row' },
       B('Reset to default (clear my choice)', () => this.call('clear'), 'Forget your choice for this song; the default (what Find picked) applies again.', 'small'),
       this.vChoiceNote,
-      B('Search LRCLIB', async () => { const m = await this.call('search_lrclib'); if (m) alertBox(m); }, "Search LRCLIB for more versions of this song's lyrics.", 'small'));
+      this.swAlts, el('span', { text: 'Pull' }), this.inAltN, this.btnPull);
 
     this.root.append(head, transport, this.vAudioNote, ovRow, this.cpbar, cpRow, scRow, card, this.panes, act);
     this.setVolume(this.vol.value, false);
@@ -220,6 +261,11 @@ export class Player {
       c.addEventListener('mousemove', (e) => { if (!this.drag) this.hover(c, e); });
       c.addEventListener('mouseleave', () => { if (!this.drag) hideTip(); });
       c.addEventListener('contextmenu', (e) => this.canvasMenu(c, e));
+    }
+    for (const c of [this.ovLbl, this.scLbl]) {
+      c.addEventListener('contextmenu', (e) => this.labelMenu(c, e));
+      c.addEventListener('mousemove', (e) => this.labelHover(c, e));
+      c.addEventListener('mouseleave', () => hideTip());
     }
     window.addEventListener('mousemove', (e) => { if (this.drag) this.motion(e); });
     window.addEventListener('mouseup', (e) => { if (this.drag) this.release(e); });
@@ -236,6 +282,9 @@ export class Player {
   }
 
   settingsChanged() {
+    const chk = this.swAlts.querySelector('input');
+    if (chk.checked !== (this.s.show_alts !== false)) { chk.checked = this.s.show_alts !== false; if (this.st) this.setState(this.st); }
+    if (document.activeElement !== this.inAltN && this.s.alt_lyrics) this.inAltN.value = this.s.alt_lyrics;
     this.swRipple.checked = !!this.s.ripple;
     this.cpLoop.checked = !!this.s.loop_checkpoints;
     if (document.activeElement !== this.cpLen) this.cpLen.value = this.s.checkpoint_seconds;
@@ -244,7 +293,7 @@ export class Player {
 
   sizeCanvases() {
     const dpr = window.devicePixelRatio || 1;
-    for (const [c, h] of [[this.ov, OV.height], [this.ovLbl, OV.height], [this.sc, SC.height], [this.scLbl, SC.height]]) {
+    for (const [c, h] of [[this.ov, this.OV.height], [this.ovLbl, this.OV.height], [this.sc, this.SC.height], [this.scLbl, this.SC.height]]) {
       const w = c.classList.contains('lbl') ? 70 : Math.max(2, c.parentElement.clientWidth);
       c.style.height = h + 'px';
       if (c.classList.contains('lbl')) c.style.width = '70px';
@@ -262,8 +311,19 @@ export class Player {
   setState(st) {
     const prevPath = this.st ? this.st.path : '';
     this.st = st;
-    this.lanes = Object.fromEntries(LANES.map((k) => [k, (st.lanes[k] || []).map(bar)]));
-    if (st.path !== prevPath) { this.sel = { lane: null, keys: new Set() }; this.cpRange = null; this.cpCycle = -1; }
+    const alts = this.s.show_alts !== false ? (st.alts || []) : [];
+    const keys = [...LANES.slice(0, 3), ...alts.map((a, i) => 'alt' + i), 'edit'];
+    this.alts = st.alts || [];
+    this.lanes = Object.fromEntries(keys.map((k) => [k, (isAlt(k) ? alts[Number(k.slice(3))].bars || [] : st.lanes[k] || []).map(bar)]));
+    if (keys.join() !== this.laneKeys.join()) {
+      this.laneKeys = keys;
+      this.OV = makeGeo(OV0, keys);
+      this.SC = makeGeo(SC0, keys);
+      this.ovCache = null;
+      this.sizeCanvases();
+    }
+    if (st.path !== prevPath) { this.sel = { lane: null, keys: new Set() }; this.cpRange = null; this.cpCycle = -1; this.lastStop = null; }
+    if (this.sel.lane && !this.lanes[this.sel.lane]) this.sel = { lane: null, keys: new Set() };
     if (this.sel.lane) {
       const have = new Set(this.lanes[this.sel.lane].map((b) => b.key));
       for (const k of [...this.sel.keys]) if (!have.has(k)) this.sel.keys.delete(k);
@@ -303,6 +363,16 @@ export class Player {
       b.disabled = !c.avail;
     }
     this.vChoiceNote.textContent = st.choice.note;
+    const allAlts = st.alts || [];
+    const altOn = String(st.choice.level || '').startsWith('alt:');
+    const altI = altOn ? allAlts.findIndex((a) => 'alt:' + a.key === st.choice.level) : -1;
+    this.btnAlts.textContent = (altOn ? `✓  Alt ${altI + 1}` : `Alternatives (${allAlts.length})`) + ' ▾';
+    this.btnAlts.classList.toggle('on', altOn);
+    this.btnAlts.disabled = !st.path;
+    this.btnPull.disabled = !!st.alt_busy || !st.path;
+    this.btnPull.textContent = st.alt_busy ? 'Pulling…' : st.alt_ranking ? 'Ranking…' : 'Pull lyrics';
+    this.btnUndo.disabled = !st.can_undo;
+    this.btnRedo.disabled = !st.can_redo;
     this.renderLines(this.curList, st.cur_lines.map(([t, x]) => [t, x, null, '', false]), st.cur_empty, 'cur');
     this.renderLines(this.newList, st.new_lines, st.new_empty, 'new');
     this.ovCache = null;
@@ -319,6 +389,7 @@ export class Player {
     this.peakRate = ev.rate || 100;
     this.ovCache = null;
     this.vocals = ev.vocals || '';
+    this.vocalPeaks = null;
     this.buffers = { mix: null, vocals: null };
     this.audioPath = ev.path;
     this.audio.unload(this.duration);
@@ -332,6 +403,8 @@ export class Player {
     if (ev.path !== this.audioPath) return;
     this.vocals = ev.vocals || '';
     this.buffers.vocals = null;
+    this.vocalPeaks = null;
+    this.ovCache = null;
     if (!this.vocals && this.useVocals) this.setSource(false);
     this.updateSourceButtons();
   }
@@ -364,6 +437,7 @@ export class Player {
       if (token !== this.token) return;
       this.buffers[which] = this.audio.buffer;
       this.duration = this.audio.duration || this.duration;
+      if (which === 'vocals') { this.vocalPeaks = bufferPeaks(this.audio.buffer, this.peakRate || 100); this.ovCache = null; }
     } catch (e) {
       if (token === this.token) this.vAudioNote.textContent = `Could not play ${which === 'vocals' ? 'the vocals' : 'this song'}: ${e.message || e}`;
     }
@@ -373,7 +447,9 @@ export class Player {
     if (vocals && !this.vocals) return;
     if (vocals === this.useVocals && this.audio.ready) return;
     this.useVocals = vocals;
+    this.ovCache = null;
     this.updateSourceButtons();
+    this.drawLabels();
     const which = vocals ? 'vocals' : 'mix';
     const pos = this.pos(), playing = this.audio.playing;
     this.audio.pause();
@@ -640,11 +716,12 @@ export class Player {
   scT(x) { return this.disp + (x - this.sc._w / 2) / this.scPPS(); }
   tAt(c, x) { return c === this.ov ? this.ovT(x) : this.scT(x); }
   xAt(c, t) { return c === this.ov ? this.ovX(t) : this.scX(t); }
-  geo(c) { return c === this.ov ? OV : SC; }
+  geo(c) { return c === this.ov ? this.OV : this.SC; }
 
   laneAt(c, y) {
     const g = this.geo(c);
-    for (const k of ['new', 'aligned', 'edit']) {
+    for (const k of this.laneKeys) {
+      if (k === 'cur') continue;
       if (y >= g.lanes[k] - 1 && y <= g.lanes[k] + g.h + 1 && (k !== 'aligned' || this.lanes.aligned.length)) return k;
     }
     return null;
@@ -657,7 +734,7 @@ export class Player {
 
   edgeAt(x, y) {
     // (row, "start" | "end") on a stretch handle of a lyric in Edited (scrolling view only)
-    if (!this.st || y < SC.lanes.edit || y > SC.lanes.edit + SC.h) return null;
+    if (!this.st || y < this.SC.lanes.edit || y > this.SC.lanes.edit + this.SC.h) return null;
     const rows = this.st.new_lines;
     let best = null;
     for (const b of this.lanes.edit) {
@@ -675,7 +752,7 @@ export class Player {
 
   wordAt(x, y) {
     // a word mark (the start of word 2, 3, …) in Edited: drag to move it
-    if (y < SC.lanes.edit || y > SC.lanes.edit + SC.h) return null;
+    if (y < this.SC.lanes.edit || y > this.SC.lanes.edit + this.SC.h) return null;
     let best = null;
     for (const b of this.lanes.edit) {
       if (b.row === null || !b.words || b.words.length < 2) continue;
@@ -700,19 +777,20 @@ export class Player {
       const edge = this.edgeAt(x, y);
       if (edge) {
         this.audio.pause();
-        this.call('resize_begin', edge.row, edge.edge);
-        this.drag = { kind: 'resize', c, edge, last: 0 };
+        this.call('resize_begin', edge.row, edge.edge, ctrl);       // Ctrl: scale the line's words with it
+        this.drag = { kind: 'resize', c, edge, last: 0, scale: ctrl };
         return;
       }
       const wd = this.wordAt(x, y);
       if (wd) {
         this.audio.pause();
+        this.call('word_begin', wd.row, wd.word);                  // later words are pushed along, not blocked
         this.drag = { kind: 'word', c, row: wd.row, word: wd.word, last: 0 };
         return;
       }
     }
     const lane = this.laneAt(c, y);
-    if (lane) { this.lanePress(c, x, y, lane, ctrl); return; }
+    if (lane && !isAlt(lane)) { this.lanePress(c, x, y, lane, ctrl); return; }
     if (c === this.ov) {
       if (ctrl) { this.ovCtrlClick(x); return; }
       this.drag = { kind: 'ovscrub', c, x, moved: false };
@@ -750,7 +828,9 @@ export class Player {
       if (i !== null) this.deleteCheckpoint(i);              // right-click removes a checkpoint (never adds)
       return;
     }
-    if (this.laneAt(c, y) !== 'edit' || !this.st || !this.st.synced) return;
+    const lane = this.laneAt(c, y);
+    if (lane && isAlt(lane)) { this.altMenu(this.altOf(lane), e.clientX, e.clientY); return; }
+    if (lane !== 'edit' || !this.st || !this.st.synced) return;
     const b = this.barAt(c, 'edit', x);
     if (!b || b.row === null) return;
     menu([
@@ -763,6 +843,34 @@ export class Player {
       '-',
       { label: `Line starts at the needle (${fmtTime(this.pos())})`, action: () => this.call('set_line_time', b.row, this.pos()) },
     ], e.clientX, e.clientY);
+  }
+
+  altOf(lane) { return this.alts[Number(lane.slice(3))] || null; }
+
+  altMenu(a, cx, cy) {
+    if (!a) return;
+    menu([
+      { label: `${a.label}  ·  ${a.scores}`, disabled: true },
+      '-',
+      { label: HAND + ' Edit these lyrics', action: () => this.call('edit_alt', a.key),
+        hint: 'Show these lyrics in Edited (their own timing in Found) to adjust them, then write them.' },
+      { label: 'Use as they are', action: () => this.call('use_alt', a.key), hint: 'Write these lyrics with their own timing.' },
+      { label: GPU + ' Auto-align these', action: async () => { await this.call('edit_alt', a.key); this.autoAlign(false); },
+        hint: 'Show these lyrics in Edited and let the GPU time them to the song.' },
+    ], cx, cy);
+  }
+
+  labelMenu(c, e) {
+    e.preventDefault();
+    const lane = this.laneAt(c === this.ovLbl ? this.ov : this.sc, e.clientY - c.getBoundingClientRect().top);
+    if (lane && isAlt(lane)) this.altMenu(this.altOf(lane), e.clientX, e.clientY);
+  }
+
+  labelHover(c, e) {
+    const lane = this.laneAt(c === this.ovLbl ? this.ov : this.sc, e.clientY - c.getBoundingClientRect().top);
+    const a = lane && isAlt(lane) ? this.altOf(lane) : null;
+    if (a) showTip(`${laneName(lane)}: ${a.label}\n${a.scores}\nRight-click: edit, use or auto-align these lyrics`, e.clientX, e.clientY);
+    else hideTip();
   }
 
   lanePress(c, x, y, lane, ctrl) {
@@ -855,7 +963,7 @@ export class Player {
       return;
     }
     if (d.kind === 'resize') { const t = Math.round(this.scT(x) * 100) / 100; this.whenIdle(d, () => this.call('resize_end', t)); return; }
-    if (d.kind === 'word') { const t = Math.round(this.scT(x) * 100) / 100; this.whenIdle(d, () => this.call('set_word_time', d.row, d.word, t)); return; }
+    if (d.kind === 'word') { const t = Math.round(this.scT(x) * 100) / 100; this.whenIdle(d, async () => { await this.call('set_word_time', d.row, d.word, t); await this.call('word_end'); }); return; }
     if (d.kind === 'band') {
       if (!d.moved && !d.ctrl) { this.sel = { lane: null, keys: new Set() }; this.seek(this.tAt(d.c, x)); }
       this.ovCache = null;
@@ -891,15 +999,15 @@ export class Player {
     const t = this.tAt(c, x);
     if (t < 0 || t > this.dur()) { hideTip(); return; }
     const parts = [fmtTime(t)];
-    for (const k of LANES) {
+    for (const k of this.laneKeys) {
       const bars = this.lanes[k];
       if (!bars.length) continue;
       const b = bars.find((z) => z.start <= t && t < z.end);
       if (b) {
         const w = (b.words || []).find(([ws, we]) => ws <= t && t < we);
         const conf = k === 'aligned' && this.st.aligned_conf[b.key] !== undefined ? `  (${Math.round(this.st.aligned_conf[b.key] * 100)}% sure)` : '';
-        parts.push(`${LANE_LABEL[k]}: ${b.text}` + (w ? `   [${w[2]}]` : '') + conf);
-      } else parts.push(`${LANE_LABEL[k]}: —`);
+        parts.push(`${laneName(k)}: ${b.text}` + (w ? `   [${w[2]}]` : '') + conf);
+      } else parts.push(`${laneName(k)}: —`);
     }
     const eb = this.lanes.edit.find((z) => z.start <= t && t < z.end);
     if (eb && eb.key) {
@@ -912,11 +1020,15 @@ export class Player {
     if (c === this.sc) {
       const edge = this.edgeAt(x, y);
       const wd = !edge && this.wordAt(x, y);
-      if (edge) { cursor = 'col-resize'; parts.push('Drag to stretch this lyric' + (edge.edge === 'end' ? ' (its end: a gap follows)' : ' (its start)')); }
-      if (wd) { cursor = 'col-resize'; parts.push(`Drag to move where “${wd.text}” starts`); }
+      if (edge) { cursor = 'col-resize'; parts.push('Drag to stretch this lyric' + (edge.edge === 'end' ? ' (its end: a gap follows)' : ' (its start)') + ' · hold Ctrl to scale its words with it'); }
+      if (wd) { cursor = 'col-resize'; parts.push(`Drag to move where “${wd.text}” starts (the next words are pushed along)`); }
     }
     c.style.cursor = cursor;
-    if (lane === 'new' || lane === 'aligned') parts.push('Click: select · Ctrl+click: add/remove · drag along the timeline: select a range · drag selected lyrics down onto Edited: use their times');
+    if (lane && isAlt(lane)) {
+      const a = this.altOf(lane);
+      if (a) parts.push(`${laneName(lane)}: ${a.label}\n${a.scores}`);
+      parts.push('Click: jump · right-click: edit, use or auto-align these lyrics');
+    } else if (lane === 'new' || lane === 'aligned') parts.push('Click: select · Ctrl+click: add/remove · drag along the timeline: select a range · drag selected lyrics down onto Edited: use their times');
     else if (lane === 'edit') parts.push('Click: select · Ctrl+click: add/remove · drag selected lyrics left/right to move them · drag a lyric\'s start (or its end before a gap) to stretch it · drag a word mark to move that word · right-click: word timing');
     else parts.push('Click: jump · drag: scrub' + (c === this.ov ? ' · Ctrl+click: add/remove checkpoint' : ' · buttons above the needle: next lyric (Shift: next word) here, copy the time'));
     showTip(parts.join('\n'), e.clientX, e.clientY);
@@ -975,7 +1087,7 @@ export class Player {
 
   drawLabels() {
     const shown = { cur: !!this.lanes.cur.length, new: true, aligned: !!this.lanes.aligned.length, edit: true };
-    for (const [c, g, small] of [[this.ovLbl, OV, true], [this.scLbl, SC, false]]) {
+    for (const [c, g, small] of [[this.ovLbl, this.OV, true], [this.scLbl, this.SC, false]]) {
       if (!c._w) continue;
       const x = this.ctx(c);
       x.fillStyle = BG;
@@ -983,28 +1095,30 @@ export class Player {
       x.font = `${small ? 10 : 11}px ${getComputedStyle(document.body).fontFamily}`;
       x.textAlign = 'right';
       x.textBaseline = 'middle';
-      for (const k of LANES) {
-        if (!shown[k]) continue;
-        x.fillStyle = LABEL_COLOR[k];
+      for (const k of this.laneKeys) {
+        if (shown[k] === false) continue;
+        x.fillStyle = labelColor(k);
         x.fillRect(65, g.lanes[k], 3, g.h);
         x.fillStyle = RULER_FG;
-        x.fillText(LANE_LABEL[k], 62, g.lanes[k] + g.h / 2 + 0.5);
+        x.fillText(laneName(k), 62, g.lanes[k] + g.h / 2 + 0.5);
       }
       if (!small) { x.fillStyle = RULER_TICK; x.fillText(this.useVocals && this.vocals ? 'Vocals' : 'Waveform', 62, 30); }
     }
   }
 
-  peakAt(i) { return this.peaks && i >= 0 && i < this.peaks.length ? this.peaks[i] / 255 : 0; }
+  wave() { return this.useVocals && this.vocals && this.vocalPeaks ? this.vocalPeaks : this.peaks; }
+  peakAt(i) { const p = this.wave(); return p && i >= 0 && i < p.length ? p[i] / 255 : 0; }
 
   envelope(t0, t1, w) {
     // the loudest peak in each pixel column of [t0, t1)
     const out = new Float32Array(Math.max(1, Math.round(w)));
-    if (!this.peaks) return out;
+    const peaks = this.wave();
+    if (!peaks) return out;
     const n = out.length, rate = this.peakRate;
     for (let i = 0; i < n; i++) {
       const a = Math.floor((t0 + ((t1 - t0) * i) / n) * rate), b = Math.max(a + 1, Math.floor((t0 + ((t1 - t0) * (i + 1)) / n) * rate));
       let m = 0;
-      for (let j = Math.max(0, a); j < Math.min(b, this.peaks.length); j++) if (this.peaks[j] > m) m = this.peaks[j];
+      for (let j = Math.max(0, a); j < Math.min(b, peaks.length); j++) if (peaks[j] > m) m = peaks[j];
       out[i] = m / 255;
     }
     return out;
@@ -1043,17 +1157,17 @@ export class Player {
     for (const b of bars) {
       const x0 = toX(b.start), x1 = Math.max(x0 + 1, toX(b.end) - 1);
       if (view && (x1 < view[0] || x0 > view[1])) continue;
-      x.fillStyle = b === active && !text ? ON[lane] : b.fill;
+      x.fillStyle = b === active && !text ? onColor(lane) : b.fill;
       x.fillRect(x0, y0, x1 - x0, h);
     }
     return y0;
   }
 
   drawOverview(disp) {
-    const c = this.ov, w = c._w, h = OV.height, d = this.dur();
+    const c = this.ov, w = c._w, h = this.OV.height, d = this.dur();
     if (!w) return;
     const sig = [w, this.st && this.st.lanes_ver, this.st && this.st.path, [...this.sel.keys].join(','), this.sel.lane,
-      JSON.stringify(this.checkpoints()), d, this.peaks && this.peaks.length, this.drag && this.drag.kind === 'band' ? [this.drag.t0, this.drag.t1] : 0,
+      JSON.stringify(this.checkpoints()), d, this.wave() && this.wave().length, this.wave() === this.vocalPeaks, this.drag && this.drag.kind === 'band' ? [this.drag.t0, this.drag.t1] : 0,
       this.drag && this.drag.kind === 'bar' && this.drag.moved ? [this.drag.cx, this.drag.cy] : 0].join('|');
     if (!this.ovCache || this.ovCache.sig !== sig || this.ovCache.c !== c) {
       const off = this.ovCache && this.ovCache.canvas.width === c.width ? this.ovCache.canvas : document.createElement('canvas');
@@ -1066,16 +1180,16 @@ export class Player {
       x.fillRect(0, 0, w, h);
       if (d) {
         const env = this.envelope(0, d, w);
-        x.fillStyle = WAVE;
-        for (let i = 0; i < env.length; i++) { const a = env[i] * OV.amp; if (a > 0.3) x.fillRect(i, OV.mid - a, 1, a * 2); }
+        x.fillStyle = this.wave() === this.vocalPeaks ? WAVE_VOC : WAVE;
+        for (let i = 0; i < env.length; i++) { const a = env[i] * this.OV.amp; if (a > 0.3) x.fillRect(i, this.OV.mid - a, 1, a * 2); }
         const toX = (t) => (t / d) * w;
-        for (const k of LANES) {
-          this.drawBars(x, k, this.lanes[k], OV, toX, null);
+        for (const k of this.laneKeys) {
+          this.drawBars(x, k, this.lanes[k], this.OV, toX, null);
           x.fillStyle = BG;
-          for (const b of this.lanes[k]) for (const [ws] of (b.words || []).slice(1)) x.fillRect(toX(ws), OV.lanes[k], 1, OV.h);
+          for (const b of this.lanes[k]) for (const [ws] of (b.words || []).slice(1)) x.fillRect(toX(ws), this.OV.lanes[k], 1, this.OV.h);
         }
-        this.drawSelection(x, OV, toX);
-        this.ruler(x, 0, d, toX, OV.ruler, w);
+        this.drawSelection(x, this.OV, toX);
+        this.ruler(x, 0, d, toX, this.OV.ruler, w);
         x.strokeStyle = CP_COLOR;
         x.fillStyle = CP_COLOR;
         x.setLineDash([3, 2]);
@@ -1087,7 +1201,7 @@ export class Player {
           if (i < 9) x.fillText(String(i + 1), px + 3, 10);
         });
         x.setLineDash([]);
-        this.drawDragOverlay(x, c, OV, toX);
+        this.drawDragOverlay(x, c, this.OV, toX);
       }
       this.ovCache = { sig, canvas: off, c };
     }
@@ -1098,12 +1212,27 @@ export class Player {
     x.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (!d) return;
     const toX = (t) => (t / d) * w;
-    for (const k of LANES) {
+    for (const k of this.laneKeys) {
       const b = this.lanes[k].find((z) => z.start <= this.lastActual && this.lastActual < z.end);
-      if (b) { x.fillStyle = ON[k]; x.fillRect(toX(b.start), OV.lanes[k], Math.max(1, toX(b.end) - toX(b.start) - 1), OV.h); }
+      if (b) { x.fillStyle = onColor(k); x.fillRect(toX(b.start), this.OV.lanes[k], Math.max(1, toX(b.end) - toX(b.start) - 1), this.OV.h); }
     }
+    this.drawLastStop(x, toX(this.lastStop), h);
     x.fillStyle = PLAYHEAD;
     x.fillRect(toX(disp) - 1, 0, 2, h);
+  }
+
+  drawLastStop(x, px, h) {
+    // a dashed mark where the needle last stopped playing (Backspace goes back to it)
+    if (this.lastStop === null || !Number.isFinite(px)) return;
+    x.save();
+    x.strokeStyle = LAST_STOP;
+    x.lineWidth = 1.5;
+    x.setLineDash([4, 3]);
+    x.beginPath();
+    x.moveTo(Math.round(px) + 0.5, 0);
+    x.lineTo(Math.round(px) + 0.5, h);
+    x.stroke();
+    x.restore();
   }
 
   drawSelection(x, g, toX) {
@@ -1147,7 +1276,7 @@ export class Player {
   }
 
   drawScroll(disp, pos) {
-    const c = this.sc, w = c._w, h = SC.height, d = this.dur();
+    const c = this.sc, w = c._w, h = this.SC.height, d = this.dur();
     if (!w) return;
     const x = this.ctx(c);
     x.fillStyle = BG;
@@ -1157,14 +1286,14 @@ export class Player {
     const left = disp - WINDOW / 2, right = disp + WINDOW / 2;
     const toX = (t) => (t - left) * pps;
     const env = this.envelope(left, right, w);
-    x.fillStyle = this.useVocals && this.vocals ? WAVE_VOC : WAVE;
-    for (let i = 0; i < env.length; i++) { const a = env[i] * SC.amp; if (a > 0.3) x.fillRect(i, SC.mid - a, 1, a * 2); }
+    x.fillStyle = this.wave() === this.vocalPeaks ? WAVE_VOC : WAVE;
+    for (let i = 0; i < env.length; i++) { const a = env[i] * this.SC.amp; if (a > 0.3) x.fillRect(i, this.SC.mid - a, 1, a * 2); }
     x.font = `11px ${getComputedStyle(document.body).fontFamily}`;
     x.textBaseline = 'middle';
     x.textAlign = 'left';
     const words = (this.st && this.st.word_rows) || {};
-    for (const k of LANES) {
-      const y0 = SC.lanes[k], hh = SC.h;
+    for (const k of this.laneKeys) {
+      const y0 = this.SC.lanes[k], hh = this.SC.h;
       for (const b of this.lanes[k]) {
         const x0 = toX(b.start), x1 = toX(b.end) - 1;
         if (x1 < 0 || x0 > w) continue;
@@ -1172,7 +1301,7 @@ export class Player {
         x.fillRect(x0, y0, Math.max(1, x1 - x0), hh);
         const active = b.start <= pos && pos < b.end && b.text.trim();
         if (active) {                                              // progress through the line
-          x.fillStyle = ON[k];
+          x.fillStyle = onColor(k);
           x.fillRect(x0, y0, Math.max(0, toX(pos) - x0), hh);
         }
         const mine = k === 'edit' && b.row !== null && words[b.row];
@@ -1198,9 +1327,10 @@ export class Player {
         }
       }
     }
-    this.drawSelection(x, SC, toX);
-    this.drawDragOverlay(x, c, SC, toX);
-    this.ruler(x, Math.max(0, left), Math.min(d, right), toX, SC.ruler, w, pps >= 55 ? 1 : 2);
+    this.drawSelection(x, this.SC, toX);
+    this.drawDragOverlay(x, c, this.SC, toX);
+    this.ruler(x, Math.max(0, left), Math.min(d, right), toX, this.SC.ruler, w, pps >= 55 ? 1 : 2);
+    if (this.lastStop !== null) this.drawLastStop(x, this.scX(this.lastStop), h);
     x.fillStyle = PLAYHEAD;
     x.fillRect(w / 2 - 1, 0, 2, h);
     this.tools.classList.toggle('hidden', !this.audio.ready);
@@ -1215,6 +1345,7 @@ export class Player {
     if (e.code === 'Backquote' || k === '`' || k === '~') { this.cycleCheckpoint(); return true; }
     if (k === 'ArrowUp' || k === 'w' || k === 'W') { this.app.list.step(-1); return true; }
     if (k === 'ArrowDown' || k === 's' || k === 'S') { this.app.list.step(1); return true; }
+    if (k === 'Backspace' && this.lastStop !== null) { this.seek(this.lastStop); return true; }
     if (k === 'ArrowLeft' && e.shiftKey) { this.nudge(-5); return true; }
     if (k === 'ArrowRight' && e.shiftKey) { this.nudge(5); return true; }
     return false;

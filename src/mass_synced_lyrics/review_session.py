@@ -10,6 +10,7 @@ import hashlib
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 
 from . import fit as fitmod
@@ -31,6 +32,8 @@ EDIT_A, EDIT_B = "#3b67a3", "#4573b0"     # edited lane (blue): lines that moved
 EDIT_AI = "#5468cf"                      # edited lane: lines taken from the aligned timeline
 EDIT_USER = "#7db7ff"                    # edited lane: times you set yourself (light blue)
 HEARD_LO, HEARD_HI = "#3d2a55", "#d58cff"
+ALT_A, ALT_B = "#24767d", "#2f9aa3"      # alternative lyrics (teal)
+UNDO_MAX = 200
 
 
 def _hex_rgb(color: str) -> tuple[int, int, int]:
@@ -273,6 +276,15 @@ class ReviewSession:
         self._lanes_ver = 0
         self._ai_stamp = None
         self._ai_pct: float | None = None
+        self.alts: list = []                      # alternative lyrics (alternatives.Alt), best aligned first
+        self.alt_bars: list[list[Bar]] = []
+        self._alt_job = False
+        self._rank_req = None
+        self._undo: list[dict] = []
+        self._redo: list[dict] = []
+        self._undo_kind = ""
+        self._undo_t = 0.0
+        self._wdrag = None
 
     @property
     def settings(self):
@@ -354,7 +366,16 @@ class ReviewSession:
             "checkpoints": list(self.checkpoints), "cp_custom": self.cp_custom,
             "sel_line": self.sel_line,
             "word_rows": self._word_rows(),
+            "alts": [{"key": a.key, "label": a.label, "scores": a.scores(), "heard": a.heard, "fit": a.fit,
+                      "match": a.match, "offset": a.offset, "cand": self._alt_cand(a.key),
+                      "bars": [b.to_json() for b in (self.alt_bars[i] if i < len(self.alt_bars) else [])]}
+                     for i, a in enumerate(self.alts)],
+            "alt_busy": self._alt_job, "alt_ranking": self._rank_req is not None,
+            "can_undo": len(self._undo), "can_redo": len(self._redo),
         }
+
+    def _alt_cand(self, key: str) -> int:
+        return next((i for i, c in enumerate(self.cands) if c.key == "alt:" + key), -1)
 
     def _word_rows(self) -> dict:
         """Edited-list rows whose word times you set yourself: {row: [word indexes]}."""
@@ -454,8 +475,31 @@ class ReviewSession:
                     fits = self._store_audio_fits(path, s, audio)
                 except Exception:
                     fits = {}
+        alts = []
+        if not err:
+            try:
+                alts = self._read_alternatives(path, s)
+            except Exception:
+                alts = []
         self.app.loop.post(self._loaded, {"token": token, "path": path, "info": info, "audio": audio,
-                                          "err": err, "audio_err": audio_err, "fits": fits})
+                                          "err": err, "audio_err": audio_err, "fits": fits, "alts": alts})
+
+    @staticmethod
+    def _read_alternatives(path: str, s) -> list:
+        """The song's alternative lyrics, scored by what the GPU heard if they weren't yet."""
+        from . import ai_align, alternatives
+
+        st = State(s.resolved_state_db())
+        try:
+            alts = alternatives.from_dicts(st.get_alternatives(path))
+            if alts and any(a.heard is None for a in alts):
+                tr = st.latest_transcript(path, ai_align.file_sig(path))
+                if tr:
+                    alts = alternatives.rerank(alts, tr)
+                    st.set_alternatives(path, [a.to_dict() for a in alts])
+        finally:
+            st.close()
+        return alts
 
     @staticmethod
     def _store_audio_fits(path: str, s, audio) -> dict:
@@ -488,9 +532,9 @@ class ReviewSession:
         if fits and state_key(e["path"]) in self.app.rows.rows:
             self.app.rows.add_row(e["path"], fit_local=fits.get("local"), fit_online=fits.get("online"))
             self.app.refresh_apply_bar()
-        self._show_song(e["info"], e["audio"], e["audio_err"])
+        self._show_song(e["info"], e["audio"], e["audio_err"], e.get("alts") or [])
 
-    def _show_song(self, info: review.SongInfo, audio, audio_err: str) -> None:
+    def _show_song(self, info: review.SongInfo, audio, audio_err: str, alts=()) -> None:
         prev = self.song.path if self.song is not None else None
         self.song = info
         self.audio = Audio(audio) if audio is not None else None
@@ -501,6 +545,7 @@ class ReviewSession:
         self.cur_lines = lrcmod.display_lines(info.current)
         self.cur_segs = lrcmod.segments(info.current, self._duration())
         self.cands = list(info.candidates)
+        self._set_alts(alts)
         self.ai_note = ""
         self._ai_pct = None
         self._attach_alignment(info)
@@ -564,6 +609,19 @@ class ReviewSession:
             w.writeframes(d.samples.tobytes())
         return out
 
+    def _set_alts(self, alts) -> None:
+        """Offer the alternative lyrics as candidates (they also get timelines of their own)."""
+        self.alts = list(alts)
+        keep = [c for c in self.cands if not c.key.startswith("alt:")]
+        new = []
+        for i, a in enumerate(self.alts):
+            if any(c.text and lrcmod.same_lyrics(c.text, a.text) for c in keep):
+                continue
+            new.append(review.Candidate("alt:" + a.key, f"Alt {i + 1} · {a.scores()}: {a.label}", a.text, a.source,
+                                        "", a.length))
+        at = next((i for i, c in enumerate(keep) if c.key in ("embedded", "current", "backup", "remove")), len(keep))
+        self.cands = keep[:at] + new + keep[at:]
+
     def refresh_override(self, songs=None) -> None:
         if self.song is None or (songs is not None and self.song.path not in songs):
             return
@@ -613,6 +671,10 @@ class ReviewSession:
                     return name, ov is None
         if lv["edited"] and lrcmod.same_lyrics(lv["edited"], text):
             return "edited", ov is None
+        tidy = self.settings.tidy
+        for a in self.alts:
+            if lrcmod.same_lyrics(tidy(a.text), text):
+                return "alt:" + a.key, ov is None
         return "other", ov is None
 
     def _user_changes(self) -> bool:
@@ -678,6 +740,7 @@ class ReviewSession:
         self.cand = self.cands[idx]
         self.anchors = []
         self.sel_line = None
+        self._undo, self._redo = [], []
         ad = getattr(self.cand, "ai_detail", None)
         if not hasattr(self.cand, "found_text"):
             self.cand.found_text = self.cand.text
@@ -760,6 +823,7 @@ class ReviewSession:
             return
         if abs(off - self.offset) < 1e-9 and abs(fac - self.factor) < 1e-12:
             return
+        self._push_undo("timing")
         self.offset, self.factor = off, fac
         self.interpolate = False
         self._user_edited()
@@ -854,17 +918,20 @@ class ReviewSession:
         if not self.interpolate and not self.pins:
             return ("Pin or edit at least one line first (two or more for a stretch between them). Lines you "
                     "haven't touched are then interpolated.")
+        self._push_undo()
         self.interpolate = not self.interpolate
         self._recompute()
         return ""
 
     def clear_pins(self) -> None:
+        self._push_undo('')
         self.pins = {k: v for k, v in self.pins.items() if k in self.edited}
         if not self.pins:
             self.interpolate = False
         self._recompute()
 
     def clear_edits(self) -> None:
+        self._push_undo('')
         for k in list(self.edited):
             self.pins.pop(k, None)
         self.edited = set()
@@ -876,6 +943,7 @@ class ReviewSession:
         self._recompute()
 
     def toggle_pin(self, idx: int) -> None:
+        self._push_undo('')
         if not (0 <= idx < len(self.orig_lines)) or idx >= len(self.new_lines) or idx in self._marker_rows:
             return
         key = lrcmod.pin_key(self.orig_lines[idx][0])
@@ -903,6 +971,7 @@ class ReviewSession:
         key = self._line_key(idx)
         if key is None:
             return
+        self._push_undo()
         if key.startswith("end:"):
             k = key[4:]
             self.ai_ends.discard(k)
@@ -947,6 +1016,7 @@ class ReviewSession:
         new = lrcmod.delete_line(self.cand.text, t, body)
         if new == self.cand.text:
             return
+        self._push_undo()
         self.cand.text = new
         for d in (self.pins, self.end_marks, self.ai_conf, self.word_marks):
             d.pop(key, None)
@@ -973,6 +1043,7 @@ class ReviewSession:
         taken = {lrcmod.pin_key(x) for x in times}
         while lrcmod.pin_key(new_t) in taken:
             new_t += 0.01
+        self._push_undo()
         self.cand.text = lrcmod.insert_line(self.cand.text, t, body, new_t, text.strip(), after)
         self._user_edited()
         self._recompute()
@@ -989,6 +1060,7 @@ class ReviewSession:
         if t_new is None:
             return "That line has no time."
         orig = (t_new - self.offset) / self.factor
+        self._push_undo()
         self.anchors = [a for a in self.anchors if abs(a[0] - orig) > 0.01] + [(orig, float(pos))]
         off, fac = lrcmod.solve_alignment(self.anchors, self.factor)
         self._set_timing(off, fac)
@@ -1012,6 +1084,7 @@ class ReviewSession:
             self.cand.src_length = src
         if src <= 0 or dur <= 0:
             return {}
+        self._push_undo()
         self.anchors = []
         self._set_timing(0.0, dur / src)
         self.anchors_note = f"stretched {fmt_time(src)} → {fmt_time(dur)}"
@@ -1059,6 +1132,11 @@ class ReviewSession:
                 fill = EDIT_AI if k in self.ai_keys else EDIT_USER if k in self.edited else (EDIT_A, EDIT_B)[i % 2]
                 bars["edit"].append(Bar(sg.start, sg.end, sg.text, k, row=row, words=sg.words, fill=fill))
         self.lane_bars = bars
+        self.alt_bars = []
+        for a in self.alts:
+            segs = lrcmod.segments(tidy(a.text), dur) if a.text and lrcmod.is_synced(a.text) else []
+            self.alt_bars.append([Bar(sg.start, sg.end, sg.text, None, words=sg.words, fill=(ALT_A, ALT_B)[i % 2])
+                                  for i, sg in enumerate(segs)])
 
     def transfer(self, lane: str, keys=None) -> int:
         """Bring lyrics down from the Found or Aligned timeline into Edited. keys=None: every lyric."""
@@ -1068,6 +1146,7 @@ class ReviewSession:
             self.transfer_all(lane)
             return len(self.lane_bars.get(lane, []))
         keys = set(keys)
+        self._push_undo()
         valid = {lrcmod.pin_key(t) for t, b in self.orig_lines if t is not None and b.strip()}
         n = 0
         dur = self._duration() or 1e9
@@ -1094,6 +1173,7 @@ class ReviewSession:
         return n
 
     def transfer_all(self, lane: str) -> None:
+        self._push_undo('')
         if lane == "new":
             self._reset_timing()
         elif lane == "aligned" and self.aligned_text:
@@ -1138,15 +1218,74 @@ class ReviewSession:
 
     # -- dragging lyrics along Edited, stretching one
     def _snapshot(self):
-        return (dict(self.pins), set(self.edited), dict(self.end_marks), set(self.ai_keys), set(self.ai_ends))
+        return (dict(self.pins), set(self.edited), dict(self.end_marks), set(self.ai_keys), set(self.ai_ends),
+                {k: dict(v) for k, v in self.word_marks.items()})
 
     def _restore(self, snap) -> None:
-        pins, edited, ends, ai_keys, ai_ends = snap
+        pins, edited, ends, ai_keys, ai_ends, words = snap
         self.pins, self.edited, self.end_marks = dict(pins), set(edited), dict(ends)
         self.ai_keys, self.ai_ends = set(ai_keys), set(ai_ends)
+        self.word_marks = {k: dict(v) for k, v in words.items()}
+
+    # -- undo / redo (the Edited timeline: times, pins, gaps, words, offset and stretch, lines)
+    def _state(self) -> dict:
+        return {"snap": self._snapshot(), "ai_conf": dict(self.ai_conf), "offset": self.offset, "factor": self.factor,
+                "interpolate": self.interpolate, "mode": self.warp_mode, "anchors": list(self.anchors),
+                "text": self.cand.text if self.cand is not None else None}
+
+    def _set_state(self, d: dict) -> None:
+        self._restore(d["snap"])
+        self.ai_conf = dict(d["ai_conf"])
+        self.offset, self.factor = d["offset"], d["factor"]
+        self.interpolate, self.warp_mode, self.anchors = d["interpolate"], d["mode"], list(d["anchors"])
+        if self.cand is not None and d["text"] is not None:
+            self.cand.text = d["text"]
+        self.anchors_note = f"{len(self.anchors)} aligned line(s)" if self.anchors else ""
+
+    def _push_undo(self, kind: str = "") -> None:
+        """Remember how things are before a change. Changes of one kind in quick succession (typing an
+        offset) are one step."""
+        now = time.monotonic()
+        if kind and kind == self._undo_kind and now - self._undo_t < 1.5:
+            self._undo_t = now
+            return
+        self._undo.append(self._state())
+        del self._undo[:-UNDO_MAX]
+        self._redo.clear()
+        self._undo_kind, self._undo_t = kind, now
+
+    def undo(self) -> str:
+        cur = self._state()
+        while self._undo and self._undo[-1] == cur:        # steps that changed nothing
+            self._undo.pop()
+        if not self._undo:
+            return ""
+        self._redo.append(cur)
+        self._set_state(self._undo.pop())
+        self._undo_kind = ""
+        self._history_moved()
+        return "undo"
+
+    def redo(self) -> str:
+        cur = self._state()
+        while self._redo and self._redo[-1] == cur:
+            self._redo.pop()
+        if not self._redo:
+            return ""
+        self._undo.append(cur)
+        self._set_state(self._redo.pop())
+        self._undo_kind = ""
+        self._history_moved()
+        return "redo"
+
+    def _history_moved(self) -> None:
+        self._drag = self._wdrag = None
+        self._user_edited()
+        self._recompute()
 
     def move_begin(self, keys) -> None:
         """Start dragging the selected lyrics (keys) along the Edited timeline."""
+        self._push_undo('')
         row_of = {b.key: b.row for b in self.lane_bars.get("edit", []) if b.key and b.row is not None}
         self._drag = {"kind": "move", "snap": self._snapshot(), "rows": [t for t, _ in self.new_lines],
                       "texts": [x for _, x in self.new_lines],
@@ -1218,9 +1357,16 @@ class ReviewSession:
                 out.append((b.row, "end", b.end))
         return out
 
-    def resize_begin(self, row: int, edge: str) -> None:
+    def resize_begin(self, row: int, edge: str, scale: bool = False) -> None:
+        """Start stretching a lyric by its start or end. scale (Ctrl held): its words are scaled along, instead
+        of the line simply getting longer or shorter at that end."""
+        self._push_undo()
+        b = self._edit_bar(int(row))
         self._drag = {"kind": "resize", "edge": (int(row), edge), "snap": self._snapshot(),
-                      "times": [t for t, _ in self.new_lines], "texts": [b for _, b in self.new_lines]}
+                      "times": [t for t, _ in self.new_lines], "texts": [b2 for _, b2 in self.new_lines],
+                      "scale": bool(scale) and b is not None and len(b.words) > 1,
+                      "words": [w[0] for w in b.words] if b is not None else [],
+                      "bar": (b.start, b.end) if b is not None else None}
 
     def resize(self, t: float) -> None:
         r = self._drag
@@ -1255,7 +1401,26 @@ class ReviewSession:
                 k = self._line_key(stop)
                 if k and not k.startswith("end:") and k not in self.pins:
                     self.pins[k] = r["times"][stop]
+        if r.get("scale"):
+            self._scale_words(idx, edge, changes, float(t), r)
         self._recompute()
+
+    def _scale_words(self, idx: int, edge: str, changes: dict, t: float, r: dict) -> None:
+        key = self._line_key(idx)
+        if key is None or key.startswith("end:") or not r["bar"]:
+            return
+        b0, e0 = r["bar"]
+        if edge == "start":
+            b1, e1 = changes.get(idx, b0), e0
+        else:
+            nxt = changes.get(("end", idx))
+            if nxt is None:
+                nxt = changes.get(idx + 1)
+            b1, e1 = b0, (nxt if nxt is not None else max(b0 + 0.1, t))
+        if e0 - b0 <= 0.01 or e1 - b1 <= 0.01:
+            return
+        f = (e1 - b1) / (e0 - b0)
+        self.word_marks[key] = {j: round((ws - b0) * f, 3) for j, ws in enumerate(r["words"]) if j}
 
     def resize_end(self, t: float | None = None) -> None:
         if t is not None:
@@ -1283,29 +1448,51 @@ class ReviewSession:
     def _edit_bar(self, row):
         return next((b for b in self.lane_bars.get("edit", []) if b.row == row), None)
 
+    def word_begin(self, row: int, word: int) -> None:
+        """Start dragging a word mark (the words it meets are pushed along, and come back if you drag back)."""
+        b = self._edit_bar(int(row))
+        if b is None or not (0 < int(word) < len(b.words)):
+            return
+        self._push_undo()
+        self._wdrag = {"row": int(row), "word": int(word), "times": [w[0] for w in b.words],
+                       "start": b.start, "end": b.end}
+
+    def word_end(self) -> None:
+        if self._wdrag is not None:
+            self._wdrag = None
+            self._save_prefs_later()
+
     def set_word_time(self, row: int, word: int, t: float) -> None:
-        """Move word `word` of Edited row `row` to start at `t` (between its neighbours, inside the line)."""
+        """Move word `word` of Edited row `row` to start at `t`, inside its line. Words in the way are pushed
+        along (each keeps at least 0.05 s), not stopped at."""
+        row, word = int(row), int(word)
         key = self._line_key(row)
         b = self._edit_bar(row)
-        if key is None or key.startswith("end:") or b is None or not (0 < int(word) < len(b.words)):
+        if key is None or key.startswith("end:") or b is None or not (0 < word < len(b.words)):
             return
-        word = int(word)
-        lo = b.words[word - 1][0] + 0.05
-        hi = (b.words[word + 1][0] - 0.05) if word + 1 < len(b.words) else b.end - 0.05
+        wd = self._wdrag
+        if wd is not None and wd["row"] == row and wd["word"] == word and len(wd["times"]) == len(b.words):
+            orig, start, end = wd["times"], wd["start"], wd["end"]
+        else:
+            self._push_undo()
+            orig, start, end = [w[0] for w in b.words], b.start, b.end
+        n, gap = len(orig), 0.05
+        lo, hi = start + gap * word, end - gap * (n - word)
         if hi < lo:
             return
-        t = max(lo, min(float(t), hi))
-        marks = self.word_marks.setdefault(key, {})
-        if not marks:                                  # the first word you move: the others keep their times
-            for j, (ws, _we, _w) in enumerate(b.words):
-                if j:
-                    marks[j] = round(ws - b.start, 3)
-        marks[word] = round(t - b.start, 3)
+        new = list(orig)
+        new[word] = max(lo, min(float(t), hi))
+        for j in range(word + 1, n):
+            new[j] = max(orig[j], new[j - 1] + gap)
+        for j in range(word - 1, 0, -1):
+            new[j] = min(orig[j], new[j + 1] - gap)
+        self.word_marks[key] = {j: round(new[j] - start, 3) for j in range(1, n)}
         self._user_edited()
         self._recompute()
 
     def time_words(self, row: int) -> str:
         """Give a line's words times of their own, shared out by length over the line (to adjust after)."""
+        self._push_undo('')
         key = self._line_key(row)
         b = self._edit_bar(row)
         if key is None or key.startswith("end:") or b is None:
@@ -1328,6 +1515,7 @@ class ReviewSession:
         """Forget the word times you set on this line (back to the aligner's, or to none)."""
         key = self._line_key(row)
         if key in self.word_marks:
+            self._push_undo()
             del self.word_marks[key]
             self._user_edited()
             self._recompute()
@@ -1480,6 +1668,7 @@ class ReviewSession:
         if not out.ok:
             self.ai_note = f"Not applied — {out.reason}."
             return
+        self._push_undo()
         self._set_aligned({"text": out.text, "verify": out.verify, "pins": out.pin_map, "ends": out.ends,
                            "confs": out.line_conf, "mode": self._mode()})
         mine = self.edited - self.ai_keys
@@ -1643,6 +1832,131 @@ class ReviewSession:
                 self.app.log(e["msg"])
         if self.song is not None and e["path"] == self.song.path:
             self.refresh_override()
+
+    # ================================================================ alternative lyrics
+    def pull_alternatives(self, n: int | None = None) -> str:
+        """Pull n versions of this song's lyrics from LRCLIB, score them against the song (and what the GPU
+        heard), and show them as timelines and choices. With GPU alignment on and nothing heard yet, the
+        GPU listens to the song once to rank them."""
+        if self.song is None:
+            return ""
+        if not self.song.meta.title:
+            return "This file has no title tag to search for."
+        if self._alt_job:
+            return ""
+        n = int(n if n is not None else (getattr(self.settings, "alt_lyrics", 0) or 5))
+        token, song, s = self._token, self.song, self.settings
+        peaks = self.audio.peaks if self.audio is not None else None
+        exclude = [c.text for c in self.cands if c.text and not c.key.startswith("alt:")]
+        self._alt_job = True
+        self.ai_note = f"Pulling up to {n} versions of these lyrics…"
+        self.app.activity.set("alts", "Pulling lyrics", None, detail=song.meta.title)
+        self.changed()
+
+        def work():
+            from . import ai_align, alternatives, user_agent
+            from .providers import HttpClient, LrclibClient
+            try:
+                client = LrclibClient(HttpClient(user_agent(), s.requests_per_minute))
+                st = State(s.resolved_state_db())
+                try:
+                    tr = st.latest_transcript(song.path, ai_align.file_sig(song.path))
+                    alts = alternatives.pull(client, song.meta, self._duration() or song.duration, n, peaks, tr,
+                                             exclude)
+                    st.set_alternatives(song.path, [a.to_dict() for a in alts])
+                finally:
+                    st.close()
+                e = {"token": token, "alts": alts, "heard": tr is not None}
+            except Exception as ex:
+                e = {"token": token, "alts": None, "err": f"{type(ex).__name__}: {ex}"}
+            self.app.loop.post(self._alts_done, e)
+        threading.Thread(target=work, daemon=True).start()
+        return ""
+
+    def _alts_done(self, e: dict) -> None:
+        self._alt_job = False
+        self.app.activity.done("alts")
+        if e["token"] != self._token or self.song is None:
+            self.changed()
+            return
+        if e.get("err"):
+            self.ai_note = f"Couldn't pull lyrics: {e['err']}"
+            self.changed()
+            return
+        alts = e["alts"] or []
+        cur = self.cand.key if self.cand else ""
+        self._set_alts(alts)
+        self.cand = next((c for c in self.cands if c.key == cur), self.cand)
+        self._build_bars()
+        self._lanes_ver += 1
+        if not alts:
+            self.ai_note = "LRCLIB has no other synced versions of these lyrics."
+        else:
+            best = alts[0]
+            self.ai_note = (f"{len(alts)} version(s) of these lyrics, best aligned first. Best: Alt 1 ({best.scores()}).")
+            if not e["heard"] and getattr(self.settings, "ai_align", False):
+                self._rank_on_gpu()
+            elif not e["heard"]:
+                self.ai_note += " Ranked by fit; align the song on the GPU to rank them by what is sung."
+        self.changed()
+
+    def _rank_on_gpu(self) -> None:
+        """Let the GPU listen to the song once, to rank the alternatives by what is actually sung."""
+        from . import ai_align
+
+        c = self.cand if self.cand is not None and self.cand.synced and self.cand.text else \
+            next((cd for cd in self.cands if cd.text and lrcmod.is_synced(cd.text)), None)
+        if c is None or self.song is None:
+            return
+        items = ai_align.lyric_lines(c.text)
+        if len(items) < 2:
+            return
+        self._rank_req = ("rank", self.song.path, self._token)
+        self.ai_note += f" {GPU} Ranking them by what the GPU hears…"
+        self.app.align_service_get().request_raw(self.song.path, [b for _, b in items], items[0][0], self._rank_req,
+                                                 duration=self._duration() or None)
+        self.app.align_tick()
+
+    def rank_result(self, e: dict) -> None:
+        if e.get("token") != self._rank_req:
+            return
+        self._rank_req = None
+        res = e.get("result") or {}
+        if self.song is None or e.get("path") != self.song.path:
+            return
+        if not res.get("ok") or not res.get("transcript"):
+            self.note(f"Couldn't rank the alternatives on the GPU: {res.get('error', 'nothing was heard')}.")
+            return
+        from . import alternatives
+        alts = alternatives.rerank(list(self.alts), res["transcript"])
+        st = State(self.settings.resolved_state_db())
+        try:
+            st.set_alternatives(self.song.path, [a.to_dict() for a in alts])
+        finally:
+            st.close()
+        cur = self.cand.key if self.cand else ""
+        self._set_alts(alts)
+        self.cand = next((c for c in self.cands if c.key == cur), self.cand)
+        self._build_bars()
+        self._lanes_ver += 1
+        self.check_vocals()
+        self.note(f"Ranked by what the GPU heard. Best: Alt 1 ({alts[0].scores()})." if alts else "")
+
+    def use_alt(self, key: str) -> None:
+        """Write this alternative as it is (its own timing)."""
+        a = next((x for x in self.alts if x.key == key), None)
+        if a is None or self.song is None:
+            return
+        self._cancel_auto()
+        path, text = self.song.path, self.settings.tidy(a.text)
+        label = f"{a.label} (alternative · {a.scores()})"
+        self._run_action(lambda s: review.choose(path, text, label, s, ""), "chosen", level="found")
+
+    def edit_alt(self, key: str) -> None:
+        """Make this alternative the lyrics shown in Edited (Found becomes its timing)."""
+        i = self._alt_cand("" + key)
+        if i >= 0:
+            self.select_candidate(i)
 
     # ================================================================ LRCLIB
     def search_lrclib(self) -> str:

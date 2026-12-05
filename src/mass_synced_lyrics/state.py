@@ -65,6 +65,8 @@ class State:
                 PRIMARY KEY (path, lines, model));
             CREATE TABLE IF NOT EXISTS file_lookups (
                 path TEXT PRIMARY KEY, key TEXT);
+            CREATE TABLE IF NOT EXISTS alternatives (
+                path TEXT PRIMARY KEY, items TEXT, updated REAL);
             """
         )
         for table, col in (("pending", "lrc_path"), ("overrides", "lrc_path"),
@@ -323,6 +325,37 @@ class State:
                         (_k(path), lines, model, sig, _dumps(result), time.time()))
         self._tick()
 
+    def latest_transcript(self, path: str, sig: str) -> list | None:
+        """What the GPU heard in this song (any earlier alignment of it, while the file is unchanged)."""
+        for row in self.db.execute("SELECT sig, result FROM align_cache WHERE path=? ORDER BY updated DESC",
+                                   (_k(path),)):
+            if row[0] != sig:
+                continue
+            try:
+                tr = json.loads(row[1]).get("transcript")
+            except (ValueError, AttributeError):
+                continue
+            if tr:
+                return tr
+        return None
+
+    # -- alternative lyrics (several versions of the song's lyrics, best aligned first)
+    def set_alternatives(self, path: str, items: list[dict]) -> None:
+        self.db.execute("REPLACE INTO alternatives VALUES (?,?,?)", (_k(path), _dumps(items), time.time()))
+        self._tick()
+
+    def get_alternatives(self, path: str) -> list[dict]:
+        row = self.db.execute("SELECT items FROM alternatives WHERE path=?", (_k(path),)).fetchone()
+        if row is None:
+            return []
+        try:
+            return json.loads(row[0]) or []
+        except ValueError:
+            return []
+
+    def has_alternatives(self, path: str) -> bool:
+        return self.db.execute("SELECT 1 FROM alternatives WHERE path=?", (_k(path),)).fetchone() is not None
+
     def set_file_lookup(self, path: str, key: str) -> None:
         self.db.execute("REPLACE INTO file_lookups VALUES (?,?)", (_k(path), key))
         self._tick()
@@ -342,6 +375,8 @@ class State:
             done.append("online lookup")
         if self.db.execute("DELETE FROM align_cache WHERE path=?", (path,)).rowcount:
             done.append("GPU results")
+        if self.db.execute("DELETE FROM alternatives WHERE path=?", (path,)).rowcount:
+            done.append("alternative lyrics")
         al = self.db.execute("SELECT ok, text, orig, kind FROM aligned WHERE path=?", (path,)).fetchone()
         if al is not None:
             ok, text, orig, kind = al

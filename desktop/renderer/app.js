@@ -3,7 +3,7 @@
 import { SongList } from './list.js';
 import * as M from './listmodel.js';
 import { Player } from './player.js';
-import { $, alertBox, confirmBox, debounce, dialog, el, errorBox, hint, menu, modalIsOpen, TITLE } from './ui.js';
+import { $, alertBox, confirmBox, debounce, dialog, el, errorBox, hint, menu, modalIsOpen, promptBox, TITLE } from './ui.js';
 
 const api = window.api;
 const GPU = '⚡';
@@ -181,6 +181,16 @@ class App {
     hint($('#dark-switch'), 'Switch between light and dark appearance.');
     document.addEventListener('keydown', (e) => {
       if (e.key === 'F12') { api.devtools(); return; }
+      if (this.tab === 'review' && !modalIsOpen() && (e.ctrlKey || e.metaKey) && !e.altKey) {
+        const t0 = e.target;
+        const typing0 = t0 instanceof HTMLInputElement && !['checkbox', 'radio', 'range', 'button'].includes(t0.type) || t0 instanceof HTMLTextAreaElement;
+        const k = e.key.toLowerCase();
+        if (!typing0 && (k === 'z' || k === 'y')) {
+          e.preventDefault();
+          this.rv(k === 'y' || e.shiftKey ? 'redo' : 'undo');
+          return;
+        }
+      }
       if (this.tab !== 'review' || modalIsOpen() || e.ctrlKey || e.altKey || e.metaKey) return;
       const t = e.target;
       const typing = t instanceof HTMLInputElement && !['checkbox', 'radio', 'range', 'button'].includes(t.type) ||
@@ -275,6 +285,7 @@ class App {
       el('h2', { text: 'Options' }),
       el('div', { class: 'col', style: { gap: '2px' } },
         sw('use_online', 'Look up missing lyrics online (LRCLIB)', 'Search LRCLIB, a free community lyrics database, for songs without local lyrics.'),
+        el('div', { class: 'row', style: { margin: '2px 0' } }, el('span', { text: 'Alternative lyrics per song (0–10)' }), this.altInput()),
         sw('skip_synced_online', 'No online requests for songs with synced lyrics embedded', 'Files that already carry time-synced lyrics are never sent to LRCLIB or AcoustID. A sidecar .lrc or your collection can still replace them, and in .lrc mode their embedded lyrics are still exported. Turn off to also look them up online, so Review can compare them with LRCLIB.'),
         sw('use_acoustid', 'Identify untagged files with AcoustID', 'Fingerprint files that have no title/artist tags to find out what they are.'),
         el('div', { class: 'row', style: { margin: '2px 0 8px' } }, el('span', { text: 'AcoustID key' }), this.inKey,
@@ -306,6 +317,29 @@ class App {
       el('div', { style: { margin: '12px 0 4px' } }, this.findProgress), this.findStatus,
       el('div', { style: { height: '8px' } }), this.logBox);
     page.append(lib, opt, actions);
+  }
+
+  altInput() {
+    const inp = el('input', { type: 'number', min: 0, max: 10, step: 1, style: { width: '60px' },
+      hint: 'While finding, also pull this many other versions of each song\'s lyrics from LRCLIB, ranked by how well they align (by what the GPU heard when it aligned the song). Each shows as a timeline of its own in the player and under Alternatives, to choose from. 0 = off. For one song or a selection: right-click it in the list, or Pull lyrics in the player.' });
+    inp.dataset.key = 'alt_lyrics';
+    inp.addEventListener('change', () => {
+      const v = Math.max(0, Math.min(10, Math.round(Number(inp.value) || 0)));
+      inp.value = v;
+      this.setSetting({ alt_lyrics: v });
+    });
+    return inp;
+  }
+
+  async pullAlternatives(songs) {
+    if (!songs.length) { alertBox('Select songs in the Review & player list first.'); return; }
+    const v = await promptBox(`How many versions of the lyrics to pull for ${songs.length} song${songs.length !== 1 ? 's' : ''} (1–10)?\n\nThey're ranked by how well they align, best first, and offered as alternatives in the player.`,
+      String(this.settings.alt_lyrics || 5));
+    if (v === null) return;
+    const n = Math.max(1, Math.min(10, Math.round(Number(v) || 0)));
+    if (!n) return;
+    const r = await api.call('rows.pull_alternatives', { songs, n });
+    if (r && r.info) alertBox(r.info);
   }
 
   syncRow() {

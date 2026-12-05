@@ -412,6 +412,7 @@ class Engine:
         detail = "; ".join(x for x in (note, how, found.how if found else "") if x)
         has_online = found is not None and found.status == "found"
         fit_local = fit_online = None
+        peaks = None
         if local is not None or has_online:
             peaks = fitmod.peaks_for(display_path(path)) if s.fit_audio else None
             if local is not None:
@@ -427,6 +428,9 @@ class Engine:
             if found is not None and found.status == "found":
                 state.set_candidate(path, "online", f"lrclib #{found.record_id}", found.synced, "",
                                     found.duration, found.confidence, fit_online)
+            if online_ok and getattr(s, "alt_lyrics", 0) > 0 and ident.title and \
+                    (getattr(s, "ignore_cache", False) or not state.has_alternatives(path)):
+                self._alternatives(path, ident, dur, peaks, local, found, state)
 
         if local is not None:
             res = Result(path, "embedded", local[0], shown, dur, local[2], local[3], detail,
@@ -500,6 +504,18 @@ class Engine:
                              "It needs an *application* API key (register one at acoustid.org/new-application).")
                     return None, "AcoustID API key rejected"
                 return None, f"AcoustID failed: {e}"
+
+    def _alternatives(self, path, meta, dur, peaks, local, found, state: State) -> None:
+        """Several versions of the song's lyrics (Alternative lyrics per song), kept for the player."""
+        from . import alternatives
+        excl = [x for x in ((local[1] if local is not None else ""),
+                            (found.synced if found is not None and found.status == "found" else "")) if x]
+        try:
+            alts = alternatives.pull(self.lrclib, meta, dur, self.s.alt_lyrics, peaks, None, excl)
+        except (ServiceError, OSError, ValueError) as e:
+            self.log(f"Alternative lyrics: lookup failed for {display_path(path)}: {e}")
+            return
+        state.set_alternatives(path, [a.to_dict() for a in alts])
 
     def _lookup(self, meta: Meta, duration: float | None, state: State) -> LyricsResult:
         key = lookup_key(meta, duration)

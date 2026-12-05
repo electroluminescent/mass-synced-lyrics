@@ -349,6 +349,8 @@ export class SongList {
         { label: 'Lines', action: () => a.alignCommand('songs', songs, false) },
         { label: 'Lines and words (word-synced)', action: () => a.alignCommand('songs', songs, true) },
       ] },
+      { label: `Pull alternative lyrics (${what})…`, action: () => a.pullAlternatives(songs),
+        hint: 'Pull several versions of the lyrics from LRCLIB and rank them by how well they align; choose one in the player.' },
       { label: `Clear cached data (${what})…`, action: () => a.clearCache(songs) },
       '-',
       { label: `Restore original lyrics (${what})…`, action: () => a.restorePaths(songs) },

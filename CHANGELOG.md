@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.1.0
+- **Alternative lyrics** (like Feishin's lyric sources): pull several versions of a song's lyrics from LRCLIB and
+  pick the one that lines up best. Each gets a timeline of its own in the player (Alt 1, Alt 2, …), ranked by what
+  the GPU heard (how many lyric words were sung, how close each line is) or else by Fit and Match.
+  - Find: *Alternative lyrics per song* (0–10, off by default). One song or a selection: right-click →
+    *Pull alternative lyrics…*, or *Pull lyrics* in the player.
+  - *Alternatives ▾* beside the choice buttons, or right-click an Alt timeline: *Use as they are*, *Edit these lyrics*,
+    *Auto-align these*. *Show alternatives* hides their timelines.
+- **Undo / Redo** in the player (buttons, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z) for every timing change, 200 steps a song.
+- **Where you stopped:** a dashed mark stays where playback last stopped, even when you scrub away; Backspace goes back.
+- **Ctrl+drag** a lyric's start or end handle to scale the line: its words are spread over the new length.
+- **Word marks push** the next words along instead of stopping at them, and come back when you drag back.
+- **Vocals waveform:** with 🎤 Vocals on, both waveforms show the vocals, not the mix.
+
 ## 2.0.0
 - **A new desktop app (Electron).** The window is now drawn by Chromium on the GPU, with the same Python engine
   behind it. Everything works as before, smoother: the waveforms and timelines redraw at 60 fps, the song list draws
