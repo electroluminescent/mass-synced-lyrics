@@ -42,7 +42,7 @@ if ($LASTEXITCODE) { throw "PyInstaller failed" }
 
 Push-Location app
 try {
-    & npm install --no-audit --no-fund
+    & npm install --include=dev --no-audit --no-fund   # electron and electron-builder are dev dependencies; NODE_ENV=production would drop them
     if ($LASTEXITCODE) { throw "npm install failed" }
     if (-not $SkipChecks) {
         Step "Window tests"

@@ -146,9 +146,10 @@ SCHEMA: tuple[Setting, ...] = (
     # ---------------------------------------------------------------- extracting lyrics (Heard)
     Setting("heard_model", "heard", "Speech model",
             "Larger hears sung words better and takes longer. Downloaded the first time it's used: tiny 75 MB, "
-            "base 145 MB, small 485 MB, medium 1.5 GB, large v3 turbo 1.6 GB.", "choice", "small", LIVE,
+            "base 145 MB, small 485 MB, medium 1.5 GB, distil large v3 1.5 GB, large v3 turbo 1.6 GB, large v3 3.1 GB.", "choice", "small", LIVE,
             choices=(("tiny", "Tiny"), ("base", "Base"), ("small", "Small"), ("medium", "Medium"),
-                     ("large-v3-turbo", "Large v3 turbo"))),
+                     ("distil-large-v3", "Distil large v3 (English, fast)"), ("large-v3-turbo", "Large v3 turbo"),
+                     ("large-v3", "Large v3 (most accurate, slowest)"))),
     Setting("heard_device", "heard", "Run on",
             "Automatic uses an NVIDIA GPU when its CUDA libraries can be loaded, and the CPU otherwise.", "choice",
             "auto", LIVE, choices=(("auto", "Automatic"), ("cpu", "CPU"), ("cuda", "NVIDIA GPU"))),

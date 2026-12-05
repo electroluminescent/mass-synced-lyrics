@@ -64,10 +64,14 @@ export class EditPage {
     this.audioNote = el('span', { class: 'caption grow' });
     this.btnHeard = setIcon(el('button', { class: 'heard-btn', onclick: () => this.extract(), disabled: true,
       hint: () => this.heardHint() }), 'ear', 'Interpret Lyrics from audio');
-    this.heardNote = el('span', { class: 'caption heard-note' });
+    this.heardNote = el('span', { class: 'caption action-note heard-note' });
     this.cardBar = el('div', { class: 'card-progress hidden' }, el('div', { class: 'fill' }));
     this.jobs = new Map();       // what's going on for this song: kind → {f, color, at}
     this.btnMix = el('button', { class: 'small seg-btn on', onclick: () => this.setSource(false), hint: 'Play the song as it is' }, 'Mix');
+    this.btnIso = setIcon(el('button', { class: 'vocals-btn', onclick: () => this.isolate(), disabled: true,
+      hint: 'Separate the vocals from the music (on the CPU, about a minute; once per song). Then Vocals plays them, ' +
+        'and interpreting listens to them.' }), 'mic', 'Isolate Vocals');
+    this.vocalsNote = el('span', { class: 'caption action-note' });
     this.btnVoc = el('button', { class: 'small seg-btn', onclick: () => this.setSource(true),
       hint: 'Play only the vocals, separated from the music (the first time for a song, they are separated now: about a minute)' },
     icon('mic', 14), 'Vocals');
@@ -76,9 +80,10 @@ export class EditPage {
     const transport = el('div', { class: 'row transport' }, this.btnPlay,
       el('button', { class: 'icon', onclick: () => this.toLastStop(), hint: 'Back to where playback last stopped (Backspace)' }, icon('lastStop')),
       this.time, el('span', { class: 'muted vol-icon' }, icon('volume')), this.vol, this.volLbl, this.srcCtl, this.audioNote,
-      // the song's actions side by side, what they're doing underneath
-      el('div', { class: 'actions' }, el('div', { class: 'actions-row' }, this.btnHeard),
-        el('div', { class: 'actions-info' }, this.heardNote)));
+      // the song's actions side by side, each with what it's doing underneath
+      el('div', { class: 'actions' },
+        el('div', { class: 'action' }, this.btnIso, this.vocalsNote),
+        el('div', { class: 'action' }, this.btnHeard, this.heardNote)));
     hint(this.btnPlay, () => (this.s.space_replays
       ? 'Play / pause (Ctrl+Space) · Space: play again from where playback last started'
       : 'Play / pause (Space) · Ctrl+Space: play again from where playback last started'));
@@ -175,6 +180,8 @@ export class EditPage {
     this.rebuildDoc();
     this.relane();
     this.heardNote.textContent = open.heard && open.heard.status === 'ready' ? `${open.heard.words.length} words` : '';
+    this.vocalsNote.textContent = '';
+    this.markSource();
     this.updateHeardButton();
     this.app.saveUi('last_track', t.id);
     this.app.saveUi('last_pos', resumeAt);
@@ -229,8 +236,14 @@ export class EditPage {
     this.btnMix.classList.toggle('on', !this.useVocals);
     this.btnVoc.classList.toggle('on', this.useVocals);
     const v = this.open && this.open.vocals;
-    setIcon(this.btnVoc, 'mic', busy !== null ? `Vocals ${Math.round(busy * 100)}%` : 'Vocals');
-    this.btnVoc.classList.toggle('pending', !v && busy === null);
+    setIcon(this.btnVoc, 'mic', 'Vocals');
+    this.btnVoc.disabled = !v;
+    hint(this.btnVoc, v ? 'Play only the isolated vocals' : 'Isolate Vocals first');
+    // the Isolate Vocals button
+    this.btnIso.disabled = !this.open || (!!v && !this.vocalsBusy);
+    if (this.vocalsBusy) setIcon(this.btnIso, 'stop', 'Stop isolating');
+    else setIcon(this.btnIso, v ? 'check' : 'mic', v ? 'Vocals isolated' : 'Isolate Vocals');
+    if (busy !== null) this.vocalsNote.textContent = `Vocals ${Math.round(busy * 100)}%`;
   }
 
   async setSource(vocals) {
@@ -240,20 +253,11 @@ export class EditPage {
       this.markSource();
       return;
     }
-    if (this.useVocals) return;
+    if (this.useVocals || !this.open.vocals) return;
     const id = this.open.track.id;
     try {
       if (!this.buffers.vocals) {
-        let path = this.open.vocals;
-        if (!path) {
-          this.vocalsBusy = id;
-          this.markSource(0);
-          this.job('vocals', 0, VOCALS_COLOR);
-          path = await window.api.call('vocals.make', { id });
-          if (!this.open || this.open.track.id !== id) return;
-          this.open.vocals = path;
-        }
-        const buf = await this.audio.decode(await window.api.readAudio(path));
+        const buf = await this.audio.decode(await window.api.readAudio(this.open.vocals));
         if (!this.open || this.open.track.id !== id) return;
         this.buffers.vocals = buf;
         this.vocalPeaks = bufferPeaks(buf, 100);
@@ -262,7 +266,30 @@ export class EditPage {
       this.useVocals = true;
       this.waveChanged();
     } catch (e) {
-      if (e.message !== 'Stopped.') this.app.error('Couldn\'t separate the vocals: ' + (e.message || e));
+      this.app.error('Couldn\'t play the vocals: ' + (e.message || e));
+    } finally {
+      this.markSource();
+    }
+  }
+
+  /** Isolate Vocals: separate them from the music (once per song); Vocals can then play them. */
+  async isolate() {
+    if (!this.open) return;
+    if (this.vocalsBusy) { window.api.call('heard.stop'); return; }
+    if (this.open.vocals) return;
+    const id = this.open.track.id;
+    this.vocalsBusy = id;
+    this.job('vocals', 0, VOCALS_COLOR);
+    this.vocalsNote.textContent = 'Starting';
+    this.markSource(0);
+    try {
+      const path = await window.api.call('vocals.make', { id });
+      if (!this.open || this.open.track.id !== id) return;
+      this.open.vocals = path;
+      this.vocalsNote.textContent = '';
+    } catch (e) {
+      if (this.open && this.open.track.id === id) this.vocalsNote.textContent = e.message === 'Stopped.' ? 'Stopped' : 'Failed (Activity)';
+      if (e.message !== 'Stopped.') this.app.error('Couldn\'t isolate the vocals: ' + (e.message || e));
     } finally {
       this.vocalsBusy = null;
       this.job('vocals', null);
@@ -274,8 +301,7 @@ export class EditPage {
     if (!this.open || d.id !== this.open.track.id) return;
     if (d.progress !== undefined && this.vocalsBusy) { this.markSource(d.progress); this.job('vocals', d.progress, VOCALS_COLOR); }
     if (d.state) this.job('vocals', null);
-    if (d.text && !this.heardBusy) this.audioNote.textContent = d.state ? this.copyNote || '' : d.text;
-    if (d.state) this.audioNote.textContent = this.copyNote || '';
+    if (d.text && this.vocalsBusy && d.progress === undefined) this.vocalsNote.textContent = d.text;
   }
 
   /** Peaks for the close-up at its own resolution (device pixels across its seconds), so it's as sharp as the screen. */
@@ -430,7 +456,7 @@ export class EditPage {
       const res = await window.api.call('heard.extract', { id, hint });
       if (this.open && this.open.track.id === id) {
         this.open.heard = res;
-        if (res.vocals_path) { this.open.vocals = res.vocals_path; this.markSource(); }
+        if (res.vocals_path) { this.open.vocals = res.vocals_path; this.markSource(); }   // interpreting isolated them
         this.heardNote.textContent = `${res.words.length} words`;
         this.relane();
       }

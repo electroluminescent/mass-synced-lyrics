@@ -301,14 +301,19 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     // ---- Mix / Vocals: the vocals are separated once, then played and drawn
     await page.evaluate(() => { window.__bar = 0; const f = window.app.edit.job.bind(window.app.edit);
       window.app.edit.job = (k, v, c) => { f(k, v, c); if (!document.querySelector('#edit .card-progress').classList.contains('hidden')) window.__bar++; }; });
+    assert.ok(await page.locator('#edit .src-ctl button:has-text("Vocals")').isDisabled(), 'Vocals waits for Isolate Vocals');
+    await page.click('#edit .vocals-btn');
+    await until(page, () => !!window.app.edit.open.vocals && !window.app.edit.vocalsBusy, null, 240000, 'the vocals isolated');
+    assert.match(await page.locator('#edit .vocals-btn').innerText(), /Vocals isolated/);
     await page.click('#edit .src-ctl button:has-text("Vocals")');
-    await until(page, () => window.app.edit.useVocals && window.app.edit.buffers.vocals, null, 240000, 'the vocals separated and playing');
+    await until(page, () => window.app.edit.useVocals && window.app.edit.buffers.vocals, null, 20000, 'the vocals playing');
     assert.ok(await page.evaluate(() => window.__bar) > 0, 'the progress bar along the card showed');
     assert.ok(await page.evaluate(() => document.querySelector('#edit .card-progress').classList.contains('hidden')), 'and went once done');
     // what an action is doing stays within its button's width
-    const widths = await page.evaluate(() => [document.querySelector('#edit .actions-row > button').getBoundingClientRect().width,
-      document.querySelector('#edit .actions-info').getBoundingClientRect().width]);
-    assert.ok(widths[1] <= widths[0] + 0.5, JSON.stringify(widths));
+    const widths = await page.evaluate(() => [...document.querySelectorAll('#edit .action')].map((a) =>
+      [a.querySelector('button').getBoundingClientRect().width, a.querySelector('.action-note').getBoundingClientRect().width]));
+    assert.equal(widths.length, 2);                                  // Isolate Vocals, Interpret Lyrics from audio
+    for (const [b, n] of widths) assert.ok(n <= b + 0.5, JSON.stringify(widths));
     // the waveforms are the vocals' own (not the mix's), in both views
     assert.ok(await page.evaluate(() => { const e = window.app.edit;
       return e.zm.model.vocals && e.vocalPeaks.length > 700 && e.zm.model.peaks === e.vocalPeaks && e.ov.model.peaks === e.vocalPeaks

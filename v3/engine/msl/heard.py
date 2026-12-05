@@ -23,7 +23,8 @@ from . import cache_root
 from .decode import Cancelled, signature
 
 SAMPLE_RATE = 16000
-MODEL_SIZES_MB = {"tiny": 75, "base": 145, "small": 485, "medium": 1530, "large-v3-turbo": 1620}
+MODEL_SIZES_MB = {"tiny": 75, "base": 145, "small": 485, "medium": 1530, "distil-large-v3": 1510,
+                  "large-v3-turbo": 1620, "large-v3": 3090}
 TIMINGS = ("whisper", "onsets")
 
 

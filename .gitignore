@@ -24,3 +24,6 @@ v3/**/__pycache__/
 v3/dist/
 !v3/app/build/
 /.app3/
+
+/v3/app/test/shots/
+/.sync.zip

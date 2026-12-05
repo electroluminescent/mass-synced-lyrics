@@ -1,5 +1,11 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.8
+- **Isolate Vocals is its own button**, beside Interpret Lyrics from audio, with its own progress under it. Vocals in
+  the Mix / Vocals switch is available once the vocals are isolated; switching no longer starts the separation.
+- More models for interpreting: **Distil large v3** (English, about as accurate as large v3 and much faster) and
+  **Large v3** (most accurate, slowest), beside Tiny … Large v3 turbo.
+
 ## 3.0.0-alpha.7
 - **Colours in OKLCH:** every colour in the stylesheet and the timelines is written in OKLCH, and every change
   between colours is worked out in OKLCH (`color.js`): bars over the background, interpreted words by how sure they
