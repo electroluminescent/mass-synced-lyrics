@@ -101,11 +101,11 @@ export function formatBadge(row) {
   return parts.filter(Boolean).join(' · ');
 }
 
-/** The lyrics cell in the song list: "♪ file" / "2 .lrc" … */
+/** The lyrics in the song list, as words (the list draws icons for them): "In file, synced · 2 files" */
 export function lyricsBadge(l) {
   if (!l) return '';
   const parts = [];
-  if (l.embedded) parts.push(l.embedded === 'synced' ? 'In file ⏱' : 'In file');
+  if (l.embedded) parts.push(l.embedded === 'synced' ? 'In file, synced' : 'In file');
   if (l.folder) parts.push(`${l.folder} file${l.folder > 1 ? 's' : ''}`);
   return parts.join(' · ') || '—';
 }
@@ -142,4 +142,113 @@ export function tickStep(span, px) {
 export function heardAlpha(conf, minConf) {
   if (conf < minConf) return 0.13;
   return 0.35 + 0.6 * Math.max(0, Math.min(1, conf));
+}
+
+// ---------------------------------------------------------------- the song list as a tree
+// Two ways to group the same songs: Artist ▸ Album ▸ Song (from the tags, or the folder names when they're
+// missing) or the folders on disk.
+
+const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+const trackNo = (r) => parseInt(String(r.track || '').split('/')[0], 10) || 9999;
+
+function splitPath(p) {
+  const sep = p.includes('\\') ? '\\' : '/';
+  return { sep, parts: p.split(/[\\/]+/).filter((x, i) => x || i === 0) };
+}
+
+/** Groups and songs, nested: {key, label, kind: 'group'|'song', children, row, count}. */
+export function buildTree(rows, mode) {
+  const root = { key: '', label: '', kind: 'group', children: [], count: 0 };
+  if (mode === 'folder') {
+    if (!rows.length) return root;
+    const split = rows.map((r) => splitPath(r.folder || ''));
+    const sep = split[0].sep;
+    let common = split[0].parts.slice();
+    for (const s of split) {
+      let k = 0;
+      while (k < common.length && k < s.parts.length && common[k].toLowerCase() === s.parts[k].toLowerCase()) k++;
+      common = common.slice(0, k);
+    }
+    const top = { key: 'f:' + common.join(sep), label: common.join(sep) || sep, kind: 'group', children: [], count: 0, folder: common.join(sep) };
+    root.children.push(top);
+    rows.forEach((r, i) => {
+      let node = top;
+      const rel = split[i].parts.slice(common.length);
+      rel.forEach((part, d) => {
+        const key = node.key + sep + part;
+        let child = node.children.find((c) => c.key === key);
+        if (!child) {
+          child = { key, label: part, kind: 'group', children: [], count: 0, folder: common.concat(rel.slice(0, d + 1)).join(sep) };
+          node.children.push(child);
+        }
+        node = child;
+      });
+      node.children.push({ key: 's:' + r.id, kind: 'song', row: r });
+    });
+    compress(top, sep);
+    sortTree(root, (a, b) => natural(a.row.name, b.row.name));
+  } else {
+    for (const r of rows) {
+      // missing tags: the folder names stand in (…\Artist\Album\song)
+      const parts = splitPath(r.folder || '').parts;
+      const artist = r.albumartist || r.artist || parts[parts.length - 2] || 'Unknown artist';
+      const album = r.album || parts[parts.length - 1] || 'Unknown album';
+      let a = root.children.find((c) => c.label === artist);
+      if (!a) { a = { key: 'a:' + artist, label: artist, kind: 'group', children: [], count: 0 }; root.children.push(a); }
+      let b = a.children.find((c) => c.label === album);
+      if (!b) { b = { key: a.key + '\u0001' + album, label: album, kind: 'group', children: [], count: 0 }; a.children.push(b); }
+      b.children.push({ key: 's:' + r.id, kind: 'song', row: r });
+    }
+    sortTree(root, (a, b) => trackNo(a.row) - trackNo(b.row) || natural(a.row.title, b.row.title));
+  }
+  count(root);
+  return root;
+}
+
+function compress(node, sep) {
+  // a folder holding only one folder (and no songs) is shown together with it: "Music\Artist\Album"
+  for (const c of node.children) if (c.kind === 'group') compress(c, sep);
+  while (node.children.length === 1 && node.children[0].kind === 'group') {
+    const only = node.children[0];
+    node.label = node.label + (node.label.endsWith(sep) ? '' : sep) + only.label;
+    node.key = only.key;
+    node.folder = only.folder;
+    node.children = only.children;
+  }
+}
+
+function sortTree(node, songOrder) {
+  node.children.sort((a, b) => (a.kind !== b.kind ? (a.kind === 'group' ? -1 : 1)
+    : a.kind === 'group' ? natural(a.label, b.label) : songOrder(a, b)));
+  for (const c of node.children) if (c.kind === 'group') sortTree(c, songOrder);
+}
+
+function count(node) {
+  if (node.kind === 'song') return 1;
+  node.count = node.children.reduce((n, c) => n + count(c), 0);
+  return node.count;
+}
+
+/** What the list shows: open groups' contents, with depth. Collapsed groups keep their songs hidden. */
+export function flattenTree(root, collapsed) {
+  const items = [];
+  const walk = (node, depth) => {
+    for (const c of node.children) {
+      if (c.kind === 'group') {
+        const open = !collapsed.has(c.key);
+        items.push({ kind: 'group', node: c, depth, open });
+        if (open) walk(c, depth + 1);
+      } else items.push({ kind: 'song', row: c.row, depth });
+    }
+  };
+  walk(root, 0);
+  return items;
+}
+
+/** Every song in a group, in the list's order. */
+export function songsOf(node) {
+  const out = [];
+  const walk = (n) => { for (const c of n.children) { if (c.kind === 'song') out.push(c.row); else walk(c); } };
+  walk(node);
+  return out;
 }

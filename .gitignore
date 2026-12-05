@@ -23,3 +23,4 @@ v3/**/__pycache__/
 /MassSyncedLyrics3.exe
 v3/dist/
 !v3/app/build/
+/.app3/

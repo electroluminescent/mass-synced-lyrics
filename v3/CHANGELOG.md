@@ -1,5 +1,19 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.4
+- **Starts properly, and fast.** `MassSyncedLyrics3.exe` is now a small launcher: the app is set up on this
+  computer once per build (a progress window shows it), then starts in about a second. Before, the portable .exe
+  unpacked 170 MB on every start, which took ~15 s with nothing on screen.
+- **Checks on every build** (`build.ps1`, skipped only with `-SkipChecks`): the engine's tests, the window's tests,
+  the whole built app end to end (open music, play, edit, undo, the DSD copy, restart and resume, no emoji), and
+  starting `MassSyncedLyrics3.exe` the way you do. The .exe in the project folder is replaced only when all pass.
+- Icons are SVGs in one style; no emoji.
+- The Edited list marks where a line runs straight into the next (no gap), at the end of one and the start of the other.
+- **Revert to Original** (was *Start over*). The −5s / +5s buttons are gone (← / → still work). Explanatory subtitles removed.
+- The song list groups by **Artist · Album** (folder names stand in for missing tags) or by **Folders**; the choice is kept.
+- Configuration: each group collapses (and stays so); *Collapse all*, *Expand all*. One control shows how many
+  settings are connected or not yet, and filters by it.
+
 ## 3.0.0-alpha.3
 - **Extract lyrics** (Edit, in the Heard timeline's colour): listens to the song and writes down the words sung,
   each with how sure it is, on the Heard timeline: brighter the surer. Speech recognition (faster-whisper) on the

@@ -4,10 +4,11 @@ A new start, built around how **one song** is processed: add it, open it in **Ed
 version of its lyrics on the timeline, choose one. Finding online, aligning on the GPU and writing come back
 on top of this, step by step. Version 2 (`../desktop`, `../src`) stays as it is until 3 does everything it did.
 
-## What works in 3.0.0-alpha.3
+## What works in 3.0.0-alpha.4
 
-**Launch:** `MassSyncedLyrics3.exe` in the project folder (or `v3\run.cmd`, which starts it). It's one portable
-file, rebuilt by `v3\build.ps1` with every update.
+**Launch:** `MassSyncedLyrics3.exe` in the project folder (or `v3\run.cmd`, which starts it). It's a small
+launcher: the first time after an update it sets the app up on this computer (from `.app3\` beside it, with a
+progress window), then it starts straight away. `v3\build.ps1` rebuilds it, after checking it (below).
 
 **Extract lyrics** (Edit, orange like the Heard timeline): listens to the song (speech recognition on the CPU, or
 an NVIDIA GPU when it can) and puts the words heard on the Heard timeline, brighter the surer. Words below
@@ -18,7 +19,7 @@ it out.
 In the list below, the bars are scaled so the longest fits; a word or bar longer than 10 s is drawn 10 s long and
 marked. Each word is on its own segment: click to type, Enter or click elsewhere to keep it, Esc to cancel; drag
 an edge to change a length. The word (or bar) playing is highlighted and followed. Right-click a bar for **Insert word here** (divides it where
-you clicked), **Insert bar after**, Delete word, Delete bar. Undo / Redo (Ctrl+Z, Ctrl+Y), *Start over*. Edits are
+you clicked), **Insert bar after**, Delete word, Delete bar. Undo / Redo (Ctrl+Z, Ctrl+Y), *Revert to Original*. Edits are
 saved per song and per version, as a list of operations.
 
 - **Two pages: Find, then Edit** (Edit was *Review & player*).
@@ -42,7 +43,8 @@ saved per song and per version, as a list of operations.
   - **Edited**: your copy of the version chosen (click a timeline's name or a version button).
   Word times (enhanced LRC, SYLT) are marked inside each bar. The chosen version's lines follow playback below;
   click a line to jump there. A dashed mark stays where playback last stopped; **Backspace** goes back to it.
-  Keys: Space, Ctrl+Space (again from where playback last started), ← / → (5 s, Shift: 1 s), ↑ / ↓ previous / next song.
+  Keys: Space, Ctrl+Space (again from where playback last started), ← / → (5 s, Shift: 1 s), ↑ / ↓ previous / next
+  song. The song list groups by Artist · Album or by Folders.
 - **Configuration** (a quarter of Find): every setting, grouped by what it's for, with a description. A green
   dot means **connected** (it changes what the app does now); a hollow dot means **not connected yet** (kept, and
   carried over from 2.x, for when that step is built). Search, or show connected ones only. The confidence
@@ -50,8 +52,10 @@ saved per song and per version, as a list of operations.
 
 ## Running from source
 
-Windows: `build.ps1` builds `..\MassSyncedLyrics3.exe` (in `%TEMP%\msl3-build`; `-Tests` also runs the tests).
-Without the .exe, `run.cmd` runs from source (Python 3.12 via `py`, Node.js); elsewhere `./run.sh`.
+Windows: `build.ps1` builds and checks the app in `%TEMP%\msl3-build`, then puts `MassSyncedLyrics3.exe` and
+`.app3\` in the project folder. Checks: engine tests (pytest), window tests (node), the built app end to end
+(`app\test\e2e.test.js`: open music, edit, play, the DSD copy, restart and resume), and starting the .exe.
+`-SkipChecks` skips them. Without the .exe, `run.cmd` runs from source; elsewhere `./run.sh`.
 
 ## How it's built
 
@@ -71,7 +75,7 @@ v3/
     renderer/        model.js, edits.js (pure, tested with node), timeline.js, edit.js, find.js, config.js, songlist.js
 ```
 
-Tests are written alongside (`engine/tests`, `app/test`) but weren't run for this alpha (prototyping).
+Tests: `engine/tests` (pytest), `app/test/*.test.js` (node), `app/test/e2e.test.js` (the app, with Playwright).
 
 ## How Feishin offers many lyrics for one song
 

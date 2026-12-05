@@ -5,6 +5,7 @@
 
 import { AudioPlayer, bufferPeaks } from './audio.js';
 import { confirmBox, debounce, el, fmtClock, fmtTs, hint, menu } from './ui.js';
+import { icon, setIcon } from './icons.js';
 import { buildLanes, defaultChoice, formatBadge, lineAt } from './model.js';
 import { CAP, History, apply, docFrom, dragStart, dragWord, insertBarTime, listScale, replay, rowLayout, toLines, wordAt } from './edits.js';
 import { SongList } from './songlist.js';
@@ -34,15 +35,16 @@ export class EditPage {
 
   build() {
     const a = this.app;
-    this.list = new SongList({ columns: ['song', 'lyrics'], empty: 'Drop a file or folder here, or add music on Find.',
+    this.list = new SongList({ columns: ['song', 'lyrics'], empty: 'Drop a file or folder here, or open music on Find.',
+      view: a.settings._ui.list_view, onView: (v) => a.setListView(v),
       onOpen: (r) => this.load(r.id), onRemove: (rows) => a.removeRows(rows), onReveal: (r) => window.api.showItem(r.path) });
     this.search = el('input', { type: 'search', placeholder: 'Search songs', oninput: (e) => this.list.setFilter(e.target.value) });
-    const left = el('div', { class: 'left card' }, this.search, this.list.el);
+    const left = el('div', { class: 'left card' }, this.search, this.list.bar, this.list.el);
 
     this.title = el('div', { class: 'ptitle', text: 'No song open' });
     this.sub = el('div', { class: 'caption' });
     this.badge = el('span', { class: 'badge hidden' });
-    this.btnPlay = el('button', { class: 'accent play', text: '▶ Play', onclick: () => this.toggle(), disabled: true });
+    this.btnPlay = setIcon(el('button', { class: 'accent play', onclick: () => this.toggle(), disabled: true }), 'play', 'Play');
     hint(this.btnPlay, 'Play / pause (Space)');
     this.time = el('span', { class: 'time', text: '0:00 / 0:00' });
     this.vol = el('input', { type: 'range', min: 0, max: 100, value: this.s.playback_volume ?? 80,
@@ -51,14 +53,12 @@ export class EditPage {
     this.volLbl = el('span', { class: 'muted vol', text: (this.s.playback_volume ?? 80) + '%' });
     this.audio.setVolume(this.s.playback_volume ?? 80);
     this.audioNote = el('span', { class: 'caption grow' });
-    this.btnHeard = el('button', { class: 'heard-btn', text: '🎤 Extract lyrics', onclick: () => this.extract(), disabled: true,
-      hint: () => this.heardHint() });
+    this.btnHeard = setIcon(el('button', { class: 'heard-btn', onclick: () => this.extract(), disabled: true,
+      hint: () => this.heardHint() }), 'mic', 'Extract lyrics');
     this.heardNote = el('span', { class: 'caption heard-note' });
     const transport = el('div', { class: 'row transport' }, this.btnPlay,
-      el('button', { text: '−5s', onclick: () => this.nudge(-5), hint: 'Back 5 s (←)' }),
-      el('button', { text: '+5s', onclick: () => this.nudge(5), hint: 'Forward 5 s (→)' }),
-      el('button', { text: '⤺', class: 'icon', onclick: () => this.toLastStop(), hint: 'Back to where playback last stopped (Backspace)' }),
-      this.time, el('span', { class: 'muted', text: '🔊' }), this.vol, this.volLbl, this.audioNote, this.heardNote, this.btnHeard);
+      el('button', { class: 'icon', onclick: () => this.toLastStop(), hint: 'Back to where playback last stopped (Backspace)' }, icon('lastStop')),
+      this.time, el('span', { class: 'muted vol-icon' }, icon('volume')), this.vol, this.volLbl, this.audioNote, this.heardNote, this.btnHeard);
     hint(this.btnPlay, 'Play / pause (Space) · Ctrl+Space: play again from where playback last started');
 
     const seek = (t) => this.seek(t);
@@ -80,14 +80,13 @@ export class EditPage {
     }).observe(this.lyr);
     this.lyr.addEventListener('wheel', () => { this.userScrolled = performance.now(); }, { passive: true });
     this.lyrNote = el('div', { class: 'caption' });
-    this.btnUndo = el('button', { class: 'small', text: '↶ Undo', onclick: () => this.undo(), hint: 'Undo your last edit (Ctrl+Z)' });
-    this.btnRedo = el('button', { class: 'small', text: '↷ Redo', onclick: () => this.redo(), hint: 'Redo (Ctrl+Y or Ctrl+Shift+Z)' });
-    this.btnReset = el('button', { class: 'small', text: 'Start over', onclick: () => this.resetEdits(),
-      hint: 'Drop your edits to this version (the other versions keep theirs)' });
+    this.btnUndo = setIcon(el('button', { class: 'small', onclick: () => this.undo(), hint: 'Undo your last edit (Ctrl+Z)' }), 'undo', 'Undo');
+    this.btnRedo = setIcon(el('button', { class: 'small', onclick: () => this.redo(), hint: 'Redo (Ctrl+Y or Ctrl+Shift+Z)' }), 'redo', 'Redo');
+    this.btnReset = setIcon(el('button', { class: 'small', onclick: () => this.resetEdits(),
+      hint: 'Back to this version as it was, without your edits (the other versions keep theirs)' }), 'reset', 'Revert to Original');
     const lower = el('div', { class: 'lower' },
-      el('div', { class: 'row' }, el('h2', { text: 'Edited' }),
-        el('span', { class: 'caption grow', text: 'bars to scale, longest fits · click a bar or word to type · drag an edge to change its length · right-click to insert' }),
-        this.btnUndo, this.btnRedo, this.btnReset),
+      el('div', { class: 'row' }, el('h2', { text: 'Edited', hint: 'Click a bar or word to type · drag an edge to change its length · right-click to insert or delete' }),
+        el('span', { class: 'grow' }), this.btnUndo, this.btnRedo, this.btnReset),
       this.versions, this.lyrNote, this.lyr);
 
     const right = el('div', { class: 'right' },
@@ -232,8 +231,9 @@ export class EditPage {
     const cands = this.open ? this.open.candidates : [];
     this.versions.replaceChildren(...cands.map((c) => el('button', {
       class: 'small' + (c.key === this.choice ? ' on' : ''),
-      text: (c.key === this.choice ? '✓ ' : '') + c.label + (c.synced ? '' : ' (plain)') + (this.hist.canUndo(c.key) ? ' ✎' : ''),
-      hint: c.detail + (this.hist.canUndo(c.key) ? '\nHas your edits' : ''), onclick: () => this.choose(c.key) })),
+      hint: c.detail + (this.hist.canUndo(c.key) ? '\nHas your edits' : ''), onclick: () => this.choose(c.key) },
+    c.key === this.choice ? icon('check') : null, c.label + (c.synced ? '' : ' (plain)'),
+    this.hist.canUndo(c.key) ? icon('pencil', 14) : null)),
     ...(this.open && !cands.length ? [el('span', { class: 'caption', text: 'No lyrics in the file or beside it. Online sources come next.' })] : []));
   }
 
@@ -243,7 +243,7 @@ export class EditPage {
   heardHint() {
     const h = this.open && this.open.heard;
     const base = 'Listen to this song and write down the words sung, each with how sure it is (the Heard timeline, ' +
-      'brighter the surer). Runs on the CPU, or an NVIDIA GPU when it can (Configuration ▸ Extracting lyrics).';
+      'brighter the surer). Runs on the CPU, or an NVIDIA GPU when it can (Configuration, Extracting lyrics).';
     if (!h) return base;
     if (h.status === 'unavailable') return base + '\n\nNot available: ' + h.why;
     if (h.status === 'ready') return base + `\n\nDone before (${h.model}): press to listen again.`;
@@ -253,8 +253,8 @@ export class EditPage {
   updateHeardButton() {
     const h = this.open && this.open.heard;
     this.btnHeard.disabled = !this.open || !!(h && h.status === 'unavailable');
-    if (this.heardBusy) { this.btnHeard.textContent = '■ Stop extracting'; this.btnHeard.disabled = false; }
-    else this.btnHeard.textContent = h && h.status === 'ready' ? '🎤 Extract again' : '🎤 Extract lyrics';
+    if (this.heardBusy) { setIcon(this.btnHeard, 'stop', 'Stop extracting'); this.btnHeard.disabled = false; }
+    else setIcon(this.btnHeard, 'mic', h && h.status === 'ready' ? 'Extract again' : 'Extract lyrics');
   }
 
   async extract() {
@@ -335,7 +335,7 @@ export class EditPage {
 
   async resetEdits() {
     if (!this.hist.canUndo(this.choice)) return;
-    if (!(await confirmBox(`Drop your ${this.hist.list(this.choice).length} edit(s) to ${this.chosen().label}?`, { ok: 'Start over', cancel: 'Keep them' }))) return;
+    if (!(await confirmBox(`Revert ${this.chosen().label} to the original? Your ${this.hist.list(this.choice).length} edit(s) to it are dropped.`, { ok: 'Revert to Original', cancel: 'Keep them' }))) return;
     this.hist.reset(this.choice);
     this.rebuildDoc();
     this.afterEdit();
@@ -404,7 +404,7 @@ export class EditPage {
   // ---------------------------------------------------------------- the Edited list: every bar scaled to fit
   listWidth() {
     const w = this.lyr.clientWidth;
-    return (w > 100 ? w : 700) - 20 - 64 - 10 - 8;          // row padding, timestamp, gap, a little room
+    return (w > 100 ? w : 700) - 20 - 64 - 2 * (16 + 6) - 10;   // row padding, timestamp, lead-in/out marks, room
   }
 
   renderLyrics() {
@@ -422,7 +422,7 @@ export class EditPage {
     const n = this.doc.filter((l) => l.text).length;
     const capped = this.doc.some((l) => rowLayout(l).segs.some((sg) => sg.capped));
     this.lyrNote.textContent = `${n} bars` + (this.doc.some((l) => l.words.length) ? ', some word by word' : '') +
-      (capped ? ` · ⟿ marks a part longer than ${CAP} s, drawn ${CAP} s long` : '') +
+      (capped ? ` · parts longer than ${CAP} s are drawn ${CAP} s long` : '') +
       (this.hist.canUndo(this.choice) ? ` · ${this.hist.list(this.choice).length} edit(s)` : '');
     this.rows = this.doc.map((_, i) => this.makeRow(i));
     this.lyr.replaceChildren(...this.rows);
@@ -460,7 +460,7 @@ export class EditPage {
       inp.addEventListener('input', () => { inp.style.minWidth = Math.max(60, textWidth(inp) + 18) + 'px'; });
       inp.addEventListener('blur', (e) => this.commitField(inp, e.relatedTarget));
       bar.append(inp);
-      if (sg.capped) bar.append(el('span', { class: 'cap', text: `⟿ ${sg.dur.toFixed(1)} s`, style: { left: (sg.x + sg.len) * pps - 2 + 'px' } }));
+      if (sg.capped) bar.append(el('span', { class: 'cap', style: { left: (sg.x + sg.len) * pps - 2 + 'px' } }, icon('long', 12), `${sg.dur.toFixed(1)} s`));
     }
     // handles: the bar's start, each word's start (its length against the one before), the bar's end (the next bar's start)
     const handle = (x, hit, tip) => {
@@ -482,7 +482,13 @@ export class EditPage {
     });
     const ts = el('span', { class: 'ts', text: fmtTs(ln.start), hint: 'Play from here' });
     ts.addEventListener('click', () => this.seek(ln.start));
-    const row = el('div', { class: 'ln' }, ts, bar);
+    // where a line runs straight into the next (no gap between them), both ends say so
+    const prev = this.doc[i - 1], next = this.doc[i + 1];
+    const leadIn = el('span', { class: 'lead' }, ln.text && prev && prev.text ? icon('leadIn', 16) : null);
+    if (ln.text && prev && prev.text) hint(leadIn, 'Follows straight on from the line before (no gap)');
+    const leadOut = el('span', { class: 'lead' }, ln.text && next && next.text ? icon('leadOut', 16) : null);
+    if (ln.text && next && next.text) hint(leadOut, 'Runs straight into the next line (no gap)');
+    const row = el('div', { class: 'ln' }, ts, leadIn, bar, leadOut);
     row.dataset.i = i;
     return row;
   }
@@ -587,7 +593,10 @@ export class EditPage {
     if (this.el.classList.contains('hidden')) return;
     const pos = this.audio.position();
     const dur = this.audio.duration || 0;
-    this.btnPlay.textContent = this.audio.playing ? '❚❚ Pause' : '▶ Play';
+    if (this.btnPlay._playing !== this.audio.playing) {
+      this.btnPlay._playing = this.audio.playing;
+      setIcon(this.btnPlay, this.audio.playing ? 'pause' : 'play', this.audio.playing ? 'Pause' : 'Play');
+    }
     if (this.audio.playing && performance.now() - (this.savedPosAt || 0) > 5000) {   // where you are, for next time
       this.savedPosAt = performance.now();
       this.rememberPosition();

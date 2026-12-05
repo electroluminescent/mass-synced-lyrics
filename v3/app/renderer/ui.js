@@ -1,5 +1,7 @@
 // Small DOM helpers: elements, hints (tooltips), menus, popups and dialogs.
 
+import { icon } from './icons.js';
+
 export const TITLE = 'Mass Synced Lyrics';
 
 export function el(tag, attrs = {}, ...children) {
@@ -76,8 +78,9 @@ export function menu(items, x, y, level = 0) {
     if (it === '-') { m.append(el('div', { class: 'msep' })); continue; }
     const mi = el('div', { class: 'mi' + (it.disabled ? ' dis' : '') + (it.sub ? ' sub' : '') +
       (it.checked !== undefined ? ' has-chk' : '') });
-    if (it.checked !== undefined) mi.append(el('span', { class: 'chk', text: it.checked ? '✓' : '' }));
+    if (it.checked !== undefined) mi.append(el('span', { class: 'chk' }, it.checked ? icon('check', 14) : null));
     mi.append(it.label);
+    if (it.sub) mi.append(icon('chevron', 14, 'sub-arrow'));
     if (it.hint) hint(mi, it.hint);
     if (it.sub) {
       mi.addEventListener('mouseenter', () => {
@@ -145,7 +148,8 @@ export function dialog({ title = TITLE, message = '', kind = '', body = null, bu
     hideTip();
     closeMenus();
     const back = el('div', { id: 'modal-back' });
-    const box = el('div', { class: 'modal ' + kind, role: 'dialog' }, el('h3', { text: title }));
+    const box = el('div', { class: 'modal ' + kind, role: 'dialog' },
+      el('h3', {}, kind === 'warn' ? icon('warn', 18) : kind === 'error' ? icon('error', 18) : null, title));
     if (message) box.append(el('div', { class: 'msg', text: message }));
     if (body) box.append(body);
     const row = el('div', { class: 'btns' });

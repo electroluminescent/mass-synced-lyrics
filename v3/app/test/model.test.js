@@ -13,7 +13,7 @@ const L = (start, end, text, words) => ({ start, end, text, words });
 
 test('timelines: Heard, Current, each file beside the song, Edited', async () => {
   const m = await load();
-  const open = { heard: { status: 'planned', words: [] }, candidates: [
+  const open = { heard: { status: 'unavailable', why: 'x', words: [] }, candidates: [
     cand('embedded:USLT', 'embedded', true, [L(1, 3, 'a'), L(3, 5, '')]),
     cand('folder:Song.lrc', 'folder', true, [L(1.2, 3, 'a', [[1.2, 'a']])]),
     cand('folder:Song.txt', 'folder', false, [L(null, null, 'plain')]),
@@ -55,7 +55,7 @@ test('list helpers and badges', async () => {
   assert.equal(m.filterRows([{ title: 'Paper Boats', artist: 'A', album: '', name: '' }], 'boats a').length, 1);
   assert.equal(m.formatBadge({ format: 'DSF', dsd: true, sample_rate: 2822400 }), 'DSF · DSD64 · 2.8 MHz');
   assert.equal(m.formatBadge({ format: 'FLAC', sample_rate: 96000, bits: 24 }), 'FLAC · 96 kHz · 24-bit');
-  assert.equal(m.lyricsBadge({ embedded: 'synced', folder: 2 }), 'In file ⏱ · 2 files');
+  assert.equal(m.lyricsBadge({ embedded: 'synced', folder: 2 }), 'In file, synced · 2 files');
   assert.equal(m.tickStep(8, 800), 1);
 });
 
@@ -68,4 +68,22 @@ test('heard words: brighter the surer, dimmed below Confident from', async () =>
   assert.deepEqual(h.bars.map((b) => b.conf), [0.9, 0.2]);
   assert.ok(m.heardAlpha(0.9, 0.5) > m.heardAlpha(0.6, 0.5));
   assert.equal(m.heardAlpha(0.2, 0.5), 0.13);
+});
+
+test('the song list grouped by artist and album, or by folders', async () => {
+  const m = await load();
+  const rows = [
+    { id: '1', title: 'B', artist: 'X', album: 'One', track: '2', name: '02 B.flac', folder: 'C:\\Music\\X\\One' },
+    { id: '2', title: 'A', artist: 'X', album: 'One', track: '1', name: '01 A.flac', folder: 'C:\\Music\\X\\One' },
+    { id: '3', title: 'C', artist: '', album: '', name: 'c.mp3', folder: 'C:\\Music\\Y' },
+  ];
+  const t = m.buildTree(rows, 'artist');
+  assert.deepEqual(t.children.map((g) => [g.label, g.count]), [['Music', 1], ['X', 2]]);   // no tags: the folder names
+  assert.deepEqual(m.songsOf(t).map((r) => r.id), ['3', '2', '1']);           // by track number within an album
+  assert.equal(t.children[0].children[0].label, 'Y');
+  const f = m.buildTree(rows, 'folder');
+  assert.equal(f.children[0].label, 'C:\\Music');
+  assert.deepEqual(f.children[0].children.map((g) => g.label), ['X\\One', 'Y']);   // a folder with one folder is shown with it
+  const items = m.flattenTree(f, new Set([f.children[0].children[0].key]));
+  assert.deepEqual(items.map((i) => (i.kind === 'group' ? i.node.label : i.row.id)), ['C:\\Music', 'X\\One', 'Y', '3']);
 });

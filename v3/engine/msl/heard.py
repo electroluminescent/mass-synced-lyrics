@@ -19,8 +19,14 @@ SAMPLE_RATE = 16000
 MODEL_SIZES_MB = {"tiny": 75, "base": 145, "small": 485, "medium": 1530, "large-v3-turbo": 1620}
 
 
-def available() -> tuple[bool, str]:
+def available(load: bool = False) -> tuple[bool, str]:
+    """Whether speech recognition is there. Without load, only looked up (cheap: the app starts faster)."""
     try:
+        if not load:
+            import importlib.util
+            if importlib.util.find_spec("faster_whisper") is None:
+                raise ModuleNotFoundError("No module named 'faster_whisper'")
+            return True, ""
         import faster_whisper  # noqa: F401
         return True, ""
     except Exception as e:                       # not installed, or a broken native library
@@ -104,7 +110,7 @@ def _model(name: str, device: str):
 def extract(path: str, *, model: str = "small", device: str = "auto", language: str = "", hint: str = "",
             progress=None, cancel: threading.Event | None = None, note=None) -> dict:
     """Listen to the song: {"words": [[start, end, text, confidence]], "model", "device", "language", "seconds"}."""
-    ok, why = available()
+    ok, why = available(load=True)
     if not ok:
         raise RuntimeError(why)
     t0 = time.monotonic()

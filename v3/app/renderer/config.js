@@ -2,6 +2,7 @@
 // whether it's connected yet. Drawn from the engine's schema (engine/msl/settings.py).
 
 import { el } from './ui.js';
+import { icon } from './icons.js';
 
 const STEP_LABEL = { add: 'Add', find: 'Find', align: 'Align', edit: 'Edit', write: 'Write', app: 'App' };
 
@@ -10,32 +11,35 @@ export class ConfigPanel {
     this.app = app;
     this.inputs = new Map();     // key → { row, set(value) }
     this.q = '';
-    this.onlyLive = false;
+    this.show = 'all';           // all | live | planned
     this.el = el('div', { class: 'config' });
   }
 
   build(schema, values) {
     this.schema = schema;
+    this.collapsed = new Set((values._ui && values._ui.cfg_collapsed) || []);
     const live = schema.settings.filter((s) => s.status === 'live').length;
     const head = el('div', { class: 'cfg-head' },
       el('input', { type: 'search', placeholder: 'Search settings', oninput: (e) => { this.q = e.target.value; this.filter(); } }),
-      el('label', { class: 'check' }, el('input', { type: 'checkbox', onchange: (e) => { this.onlyLive = e.target.checked; this.filter(); } }),
-        'Connected only'),
-      el('span', { class: 'legend' },
-        el('span', { class: 'dot live' }), `Connected (${live})`,
-        el('span', { class: 'dot planned' }), `Not connected yet (${schema.settings.length - live})`));
+      this.statusFilter(live, schema.settings.length - live),
+      el('button', { class: 'small', text: 'Collapse all', onclick: () => this.setAll(true) }),
+      el('button', { class: 'small', text: 'Expand all', onclick: () => this.setAll(false) }),
+    );
     const body = el('div', { class: 'cfg-body' });
     for (const g of schema.groups) {
       const items = schema.settings.filter((s) => s.group === g.key);
       if (!items.length) continue;
       const nLive = items.filter((s) => s.status === 'live').length;
       const card = el('section', { class: 'cfg-group' + (nLive === 0 ? ' planned' : nLive === items.length ? ' live' : ' mixed') },
-        el('div', { class: 'cfg-gh' },
+        el('div', { class: 'cfg-gh', hint: 'Click to collapse or expand', onclick: () => this.toggle(g.key) },
+          el('span', { class: 'tw' }, icon('chevron', 14)),
           el('span', { class: 'step', text: STEP_LABEL[g.step] || g.step }),
           el('h3', { text: g.title }),
           el('span', { class: 'cfg-count', text: nLive === items.length ? 'connected' : nLive ? `${nLive} of ${items.length} connected` : 'not connected yet' })),
         el('div', { class: 'cfg-purpose', text: g.purpose }));
       for (const s of items) card.append(this.row(s, values[s.key]));
+      card.dataset.group = g.key;
+      card.classList.toggle('collapsed', this.collapsed.has(g.key));
       body.append(card);
     }
     this.el.replaceChildren(head, body);
@@ -53,6 +57,35 @@ export class ConfigPanel {
     return row;
   }
 
+  statusFilter(live, planned) {
+    // one control: shows what the dots mean, how many of each there are, and filters by them
+    const opts = [['all', null, `All ${live + planned}`, 'Every setting'],
+      ['live', 'live', `Connected ${live}`, 'Settings that change what the app does now'],
+      ['planned', 'planned', `Not connected yet ${planned}`, 'Settings kept for steps that aren\'t built yet']];
+    this.statusBtns = opts.map(([v, dot, label, tip]) => {
+      const b = el('button', { class: 'small seg-btn' + (v === this.show ? ' on' : ''), hint: tip,
+        onclick: () => { this.show = v; for (const x of this.statusBtns) x.classList.toggle('on', x === b); this.filter(); } },
+      dot ? el('span', { class: 'dot ' + dot }) : null, label);
+      return b;
+    });
+    return el('div', { class: 'sl-views cfg-status' }, ...this.statusBtns);
+  }
+
+  toggle(key) {
+    if (this.collapsed.has(key)) this.collapsed.delete(key); else this.collapsed.add(key);
+    this.applyCollapsed();
+  }
+
+  setAll(collapse) {
+    this.collapsed = new Set(collapse ? this.schema.groups.map((g) => g.key) : []);
+    this.applyCollapsed();
+  }
+
+  applyCollapsed() {
+    for (const g of this.el.querySelectorAll('.cfg-group')) g.classList.toggle('collapsed', this.collapsed.has(g.dataset.group));
+    this.app.saveUi('cfg_collapsed', [...this.collapsed]);
+  }
+
   update(values) {
     for (const [k, v] of Object.entries(values)) {
       const i = this.inputs.get(k);
@@ -63,12 +96,13 @@ export class ConfigPanel {
   filter() {
     const words = this.q.toLowerCase().split(/\s+/).filter(Boolean);
     for (const { row } of this.inputs.values()) {
-      const ok = (!this.onlyLive || row.classList.contains('live')) && words.every((w) => row._text.includes(w));
+      const ok = (this.show === 'all' || row.classList.contains(this.show)) && words.every((w) => row._text.includes(w));
       row.classList.toggle('hidden', !ok);
     }
     for (const g of this.el.querySelectorAll('.cfg-group')) {
       g.classList.toggle('hidden', !g.querySelector('.cfg-row:not(.hidden)'));
     }
+    this.el.classList.toggle('searching', words.length > 0 || this.show !== 'all');     // a search shows what it found, collapsed or not
   }
 }
 

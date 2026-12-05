@@ -235,7 +235,7 @@ SCHEMA: tuple[Setting, ...] = (
 
 BY_KEY = {s.key: s for s in SCHEMA}
 # window-only state kept with the settings (not shown in Configuration)
-UI_STATE_DEFAULTS = {"split": 0, "last_folder": "", "tab": "find", "last_track": "", "last_pos": 0.0}
+UI_STATE_DEFAULTS = {"split": 0, "last_folder": "", "tab": "find", "last_track": "", "last_pos": 0.0, "list_view": "artist", "cfg_collapsed": []}
 
 
 def settings_path() -> str:

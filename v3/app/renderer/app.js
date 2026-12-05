@@ -2,6 +2,7 @@
 
 import { $, confirmBox, errorBox, modalIsOpen } from './ui.js';
 import { mergeRows } from './model.js';
+import { icon } from './icons.js';
 import { FindPage } from './find.js';
 import { EditPage } from './edit.js';
 
@@ -22,7 +23,7 @@ class App {
     this.applyTheme(this.settings.theme);
     this.find = new FindPage(this);
     this.edit = new EditPage(this);
-    $('#subtitle').textContent = `Add a file or folder, then play its lyrics along in Edit · v${r.version}`;
+    $('#header .v3').title = `Version ${r.version}`;
     $('main').append(this.find.el, this.edit.el);
     this.find.config.build(r.schema, this.settings);
     for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('click', () => this.showTab(b.dataset.tab));
@@ -106,6 +107,13 @@ class App {
     try { await api.call('settings.set', { key, value }); } catch (e) { this.error(e.message); }
   }
 
+  /** Artist · Album or Folders: the same for both lists, kept for next time. */
+  setListView(v) {
+    this.find.list.setView(v);
+    this.edit.list.setView(v);
+    this.saveUi('list_view', v);
+  }
+
   saveUi(key, value) { this.settings._ui[key] = value; api.call('settings.set', { key, value }).catch(() => {}); }
 
   settingsChanged(changed) {
@@ -150,6 +158,7 @@ class App {
 
   dragDrop() {
     const over = $('#drop');
+    over.querySelector('.box').prepend(icon('drop', 36));
     let depth = 0;
     const files = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
     document.addEventListener('dragenter', (e) => {

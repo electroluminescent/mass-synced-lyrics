@@ -2,6 +2,7 @@
 // Finding lyrics online comes next; for now Find takes music in and lists what lyrics each song already has.
 
 import { el } from './ui.js';
+import { icon, setIcon } from './icons.js';
 import { ConfigPanel } from './config.js';
 import { SongList } from './songlist.js';
 
@@ -24,31 +25,32 @@ export class FindPage {
       this.progText = el('div', { class: 'caption' }), this.progBar = el('progress'),
       el('button', { class: 'small', text: 'Stop', onclick: () => window.api.call('ingest.stop') }));
     const drop = el('div', { class: 'dropzone' },
-      el('div', { class: 'big', text: 'Drop music here' }),
-      el('div', { class: 'caption', text: 'A file or a folder (with its subfolders): a new song list, with its first song opened in Edit ' +
-        '(Configuration ▸ Adding music). To add songs to the list you have, drop them on Edit.' }));
+      icon('drop', 28), el('div', { class: 'big', text: 'Drop music here' }));
+    drop.title = 'A file or a folder (with its subfolders) starts a new song list, and its first song opens in Edit. ' +
+      'To add songs to the list you have, drop them on Edit.';
     const add = el('section', { class: 'card q-add' },
       el('h2', { text: 'Open music' }),
       drop,
       el('div', { class: 'row' },
-        el('button', { class: 'accent', text: 'Open folder…', hint: 'A new song list from a folder (and its subfolders)', onclick: async () => {
+        setIcon(el('button', { class: 'accent', hint: 'A new song list from a folder (and its subfolders)', onclick: async () => {
           const p = await window.api.pickFolder('Open a folder of music', a.settings._ui.last_folder);
           if (p) { a.saveUi('last_folder', p); a.openNew([p]); }
-        } }),
-        el('button', { text: 'Open files…', hint: 'A new song list from these files', onclick: async () => {
+        } }), 'folder', 'Open folder…'),
+        setIcon(el('button', { hint: 'A new song list from these files', onclick: async () => {
           const ps = await window.api.pickFiles('Open music files', AUDIO_FILTER, true);
           if (ps.length) a.openNew(ps);
-        } }),
+        } }), 'files', 'Open files…'),
         this.pathIn),
       this.progress);
 
     // ---- Songs
     this.list = new SongList({ columns: ['title', 'artist', 'album', 'format', 'length', 'lyrics'],
+      view: a.settings._ui.list_view, onView: (v) => a.setListView(v),
       empty: 'Add or drop music to list it here. Double-click a song to open it in Edit.',
       onOpen: (r) => a.edit.load(r.id), onRemove: (rows) => a.removeRows(rows), onReveal: (r) => window.api.showItem(r.path) });
     this.count = el('span', { class: 'caption' });
     const songs = el('section', { class: 'card q-songs' },
-      el('div', { class: 'row' }, el('h2', { text: 'Songs' }), this.count, el('span', { class: 'grow' }),
+      el('div', { class: 'row' }, el('h2', { text: 'Songs' }), this.count, el('span', { class: 'grow' }), this.list.bar,
         el('input', { type: 'search', placeholder: 'Search', oninput: (e) => this.list.setFilter(e.target.value) }),
         el('button', { text: 'Open in Edit', onclick: () => { const s = this.list.selected()[0] || this.list.shown[0]; if (s) a.edit.load(s.id); } }),
         el('button', { text: 'Clear list', onclick: () => a.clearRows() })),
@@ -60,7 +62,7 @@ export class FindPage {
 
     // ---- Configuration
     const cfg = el('section', { class: 'card q-config' },
-      el('div', { class: 'row' }, el('h2', { text: 'Configuration' }), el('span', { class: 'caption', text: 'every setting, by what it\'s for' })),
+      el('h2', { text: 'Configuration' }),
       this.config.el);
 
     this.el = el('section', { id: 'find', class: 'page' },

@@ -66,7 +66,7 @@ def test_ingest_open_and_copy(home, tmp_path):
     assert rows[0]["lyrics"]["folder"] == 1 and rows[1]["lyrics"]["folder"] == 1 and rows[1]["dsd"]
     opened = call("track.open", id=rows[0]["id"])
     assert [c["label"] for c in opened["candidates"]] == ["01 - One.lrc"]
-    assert opened["candidates"][0]["lines"][1]["text"] == "There" and opened["heard"]["status"] == "planned"
+    assert opened["candidates"][0]["lines"][1]["text"] == "There" and opened["heard"]["status"] in ("none", "unavailable")
     path = call("audio.copy", id=rows[1]["id"])
     assert path.endswith(".wav")
     assert call("settings.set", key="decode_rate", value="48000") == 48000
