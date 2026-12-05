@@ -241,6 +241,53 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     await page.click('.menu .mi:has-text("Edited")');
     await until(page, () => window.app.edit.viewKey === 'edited' && window.app.edit.listEditable, null, 5000, 'back to Edited');
 
+    // ---- the close-up's waveform is made for its own resolution
+    const hp = await page.evaluate(() => window.app.edit.zm.model.hiPeaks && window.app.edit.zm.model.hiPeaks.rate);
+    assert.ok(hp > 100, `close-up peaks per second: ${hp}`);
+
+    // ---- holding the mouse on the waveform holds playback; letting go carries on
+    await page.evaluate(() => { window.app.edit.seek(1); window.app.edit.audio.play(); });
+    const zb = await page.locator('#edit .timeline.zoom canvas.main').boundingBox();
+    await page.mouse.move(zb.x + zb.width / 2, zb.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(zb.x + zb.width / 2 - 60, zb.y + 30, { steps: 4 });
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.app.edit.audio.playing), false, 'still playing while held');
+    await page.mouse.up();
+    await until(page, () => window.app.edit.audio.playing, null, 3000, 'playing again once let go');
+    await page.evaluate(() => window.app.edit.audio.pause());
+
+    // ---- words and bars tell their text and length on hover
+    const seg = page.locator('#edit .lyrics .ln').first().locator('input.seg').nth(1);
+    await seg.hover();
+    await until(page, () => { const t = document.getElementById('tip'); return t && !t.classList.contains('hidden') && /“line”\s+·\s+[\d.]+ s/.test(t.textContent); }, null, 3000, 'a hint with the word and its length');
+
+    // ---- Shift+drag a divide: a gap where it was, nothing else moves
+    const words0 = await page.evaluate(() => window.app.edit.doc[0].words.map((w) => w.t));
+    const dv = await page.locator('#edit .lyrics .handle[data-key="w:0:1"]').first().boundingBox();
+    await page.keyboard.down('Shift');
+    await page.mouse.move(dv.x + dv.width / 2, dv.y + dv.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(dv.x + dv.width / 2 + 20, dv.y + dv.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+    const after0 = await page.evaluate(() => window.app.edit.doc[0].words.map((w) => [w.t, w.text]));
+    assert.equal(after0.length, words0.length + 1, JSON.stringify(after0));
+    assert.equal(after0[1][1], '');                                  // the gap
+    assert.equal(after0[1][0], words0[1]);                           // where the divide was
+    assert.equal(after0[3][0], words0[2]);                           // "here" didn't move
+    await page.click('#edit .ptitle');
+    await page.keyboard.press('Control+z');
+    await until(page, (n) => window.app.edit.doc[0].words.length === n, words0.length, 5000, 'undone');
+
+    // ---- right-click a bar's end: merge with the next bar
+    const endH = await page.locator('#edit .lyrics .ln').first().locator('.handle.end').boundingBox();
+    await page.mouse.click(endH.x + endH.width / 2, endH.y + endH.height / 2, { button: 'right' });
+    await page.click('.menu .mi:has-text("Merge with the next bar")');
+    await until(page, () => window.app.edit.doc[0].text === 'First line here Second line', null, 5000, 'merged');
+    await page.keyboard.press('Control+z');
+    await until(page, () => window.app.edit.doc[0].text === 'First line here', null, 5000, 'merge undone');
+
     // ---- right-click anywhere on the timelines: a Controls section, with the Space / Ctrl+Space swap
     const zbox = await page.locator('#edit .timeline.zoom canvas.main').boundingBox();
     await page.mouse.click(zbox.x + zbox.width * 0.3, zbox.y + 30, { button: 'right' });

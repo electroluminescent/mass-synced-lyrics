@@ -19,12 +19,14 @@ const GEO = {
 };
 
 export class Timeline {
-  constructor(mode, { onSeek, onScrub, onLane, edit, laneMenu } = {}) {
+  constructor(mode, { onSeek, onScrub, onLane, edit, laneMenu, onScrubStart, onScrubEnd } = {}) {
     this.mode = mode;
     this.g = GEO[mode];
     this.onSeek = onSeek || (() => {});
     this.onScrub = onScrub || (() => {});
     this.onLane = onLane || (() => {});
+    this.onScrubStart = onScrubStart || (() => {});    // the mouse is held on the waveform: playback holds still
+    this.onScrubEnd = onScrubEnd || (() => {});
     this.laneMenu = laneMenu || null;   // (lane, bar, t, event): right-click on a lane that isn't editable
     this.edit = edit || null;   // { begin(hit), move(hit, t), end(hit), menu(at, event) } for the editable lane (close-up)
     this.el = document.createElement('div');
@@ -59,6 +61,7 @@ export class Timeline {
       this.drag = null;
       this.cv.style.cursor = '';
       if (d.kind === 'edit') this.edit.end(d.hit);
+      else this.onScrubEnd();
     });
     new ResizeObserver(() => this.resize()).observe(this.el);
   }
@@ -118,6 +121,7 @@ export class Timeline {
       e.preventDefault();
       return;
     }
+    this.onScrubStart();
     if (this.mode === 'overview') {
       this.drag = { kind: 'seek' };
       this.onSeek(this.clamp(this.xt(e.offsetX, pos)));
@@ -132,7 +136,7 @@ export class Timeline {
     const d = this.drag;
     if (!d) return;
     const r = this.cv.getBoundingClientRect();
-    if (d.kind === 'edit') { this.edit.move(d.hit, this.clamp(this.xt(e.clientX - r.left, this.pos || 0))); return; }
+    if (d.kind === 'edit') { this.edit.move(d.hit, this.clamp(this.xt(e.clientX - r.left, this.pos || 0)), e.shiftKey); return; }
     if (d.kind === 'seek') this.onSeek(this.clamp(this.xt(e.clientX - r.left, this.pos || 0)));
     else {
       if (Math.abs(e.clientX - d.x0) > 2) d.moved = true;
@@ -186,16 +190,16 @@ export class Timeline {
     const hit = this.editHit(e.offsetX, e.offsetY);
     this.cv.style.cursor = hit ? 'col-resize' : '';
     if (hit) {
-      showTip(hit.kind === 'start' ? 'Drag to move where this bar starts' : `Drag to move where “${hit.text}” starts\n(the words it meets are pushed along)`, e.clientX, e.clientY);
+      showTip(hit.kind === 'start' ? 'Drag to move where this bar starts (Shift: leave a gap instead)'
+        : `Drag to move where “${hit.text}” starts\n(the words it meets are pushed along; Shift: leave a gap instead)`, e.clientX, e.clientY);
       return;
     }
     const t = this.xt(e.offsetX, this.pos || 0);
     const lane = this.laneAtY(e.offsetY);
     if (!lane || t < 0) { hideTip(); return; }
     const b = barAt(lane.bars, t);
-    let text = b ? `“${b.text}”` : (lane.note || (lane.bars.length ? '(between lines)' : ''));
-    if (b && lane.heard) text += `  ·  ${Math.round(b.conf * 100)}% sure` + (b.conf < lane.minConf ? ' (below Confident from)' : '');
-    showTip(`${lane.label} · ${fmtClock(t)}\n${text}`, e.clientX, e.clientY);
+    showTip(`${lane.label} · ${fmtClock(t)}\n` + (b ? describe(b, t, lane) : (lane.note || (lane.bars.length ? '(between lines)' : ''))),
+      e.clientX, e.clientY);
   }
 
   // ---------------------------------------------------------------- drawing
@@ -206,8 +210,6 @@ export class Timeline {
     x.fillRect(0, 0, 128, this.h);
     x.font = `${this.g.font}px "Segoe UI", system-ui, sans-serif`;
     x.textBaseline = 'middle';
-    x.fillStyle = '#6f7682';
-    x.fillText(this.mode === 'overview' ? 'Whole song' : 'Close-up', 8, 12);
     this.model.lanes.forEach((l, i) => {
       const y = this.laneY(i), mid = y + this.g.lane / 2;
       x.fillStyle = l.color;
@@ -288,24 +290,28 @@ export class Timeline {
   }
 
   drawWave(x, pos, color) {
-    const p = this.model.peaks;
+    // one column per device pixel; the close-up uses peaks made for its own resolution (hiPeaks) when there are
+    const hp = this.mode === 'zoom' && this.model.hiPeaks && this.model.hiPeaks.vocals === !!this.model.vocals ? this.model.hiPeaks : null;
+    const p = hp ? hp.data : this.model.peaks;
     const mid = this.g.wave / 2 + 2, amp = this.g.wave / 2 - 4;
     x.fillStyle = color;
     if (!p || !p.length) {
       x.fillRect(0, mid, this.w, 1);
       return;
     }
-    const rate = this.model.peakRate;
+    const rate = hp ? hp.rate : this.model.peakRate;
     const [a, s] = this.view(pos);
-    const perPx = (s * rate) / this.w;
-    for (let px = 0; px < this.w; px++) {
-      const i0 = Math.floor((a + (px / this.w) * s) * rate);
-      const i1 = Math.max(i0 + 1, Math.floor(i0 + perPx));
+    const cols = Math.max(1, Math.round(this.w * (this.dpr || 1)));
+    const cw = this.w / cols;
+    const perCol = (s * rate) / cols;
+    for (let c = 0; c < cols; c++) {
+      const i0 = Math.floor((a + (c / cols) * s) * rate);
+      const i1 = Math.max(i0 + 1, Math.floor(i0 + perCol));
       if (i1 <= 0 || i0 >= p.length) continue;
       let m = 0;
       for (let i = Math.max(0, i0); i < Math.min(p.length, i1); i++) if (p[i] > m) m = p[i];
-      const hgt = Math.max(1, (m / 255) * amp);
-      x.fillRect(px, mid - hgt, 1, hgt * 2);
+      const hgt = Math.max(cw, (m / 255) * amp);
+      x.fillRect(c * cw, mid - hgt, cw, hgt * 2);
     }
   }
 
@@ -412,13 +418,36 @@ export class Timeline {
     const [a, s] = this.view(pos);
     const step = tickStep(s, this.w);
     const y = this.h - this.g.ruler;
-    x.fillStyle = RULER;
     x.font = `10px "Segoe UI", system-ui, sans-serif`;
     x.textBaseline = 'top';
+    const taken = [];                                     // label spans already drawn (px)
+    const free = (l, r) => taken.every(([p, q]) => r < p - 2 || l > q + 2);
+    if (this.mode === 'zoom') {
+      // close-up: a tick under every word (and bar) of the lowest timeline (Edited); they come first
+      const last = this.model.lanes[this.model.lanes.length - 1];
+      x.fillStyle = last ? last.color : RULER;
+      for (const b of last ? last.bars : []) {
+        if (b.end < a || b.start > a + s) continue;
+        const ts = b.words.length ? b.words.map((w) => w.t) : [b.start];
+        if (b.words.length && ts[0] > b.start + 1e-3) ts.unshift(b.start);
+        for (const t of ts) {
+          if (t < a || t > a + s) continue;
+          const px = Math.round(this.tx(t, pos));
+          x.fillRect(px, y, 1, 6);
+          const label = fmtFine(t);
+          const w = x.measureText(label).width;
+          if (free(px, px + 3 + w)) { x.fillText(label, px + 3, y + 5); taken.push([px, px + 3 + w]); }
+        }
+      }
+    }
+    x.fillStyle = RULER;
     for (let t = Math.max(0, Math.ceil(a / step) * step); t < a + s; t += step) {
       const px = Math.round(this.tx(t, pos));
+      const label = step < 1 ? `${fmtClock(Math.floor(t))}.${Math.round((t % 1) * 10)}` : fmtClock(t);
+      const w = x.measureText(label).width;
+      if (!free(px - 1, px + 3 + w)) continue;          // a word's tick is there: it wins
       x.fillRect(px, y, 1, 4);
-      x.fillText(step < 1 ? `${fmtClock(Math.floor(t))}.${Math.round((t % 1) * 10)}` : fmtClock(t), px + 3, y + 3);
+      x.fillText(label, px + 3, y + 3);
     }
   }
 
@@ -434,6 +463,29 @@ export class Timeline {
     x.stroke();
     x.restore();
   }
+}
+
+/** 1:02.35 */
+function fmtFine(t) {
+  const cs = Math.round(Math.max(0, t) * 100);
+  return `${Math.floor(cs / 6000)}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
+}
+
+/** A bar (and the word under t) in words, with how long they last: for the tooltip, in case they're cut off. */
+export function describe(b, t, lane) {
+  const len = (x) => `${x.toFixed(2)} s`;
+  let out = '';
+  if (b.words && b.words.length) {
+    let k = -1;
+    for (let i = 0; i < b.words.length; i++) if (b.words[i].t <= t) k = i;
+    if (k >= 0) {
+      const w = b.words[k], end = k + 1 < b.words.length ? b.words[k + 1].t : b.end;
+      out += `“${w.text || '…'}”  ·  ${len(end - w.t)}\n`;
+    }
+  }
+  out += `“${b.text}”  ·  ${len(b.end - b.start)}`;
+  if (lane && lane.heard) out += `  ·  ${Math.round(b.conf * 100)}% sure` + (b.conf < lane.minConf ? ' (below Confident from)' : '');
+  return out;
 }
 
 /** How much brighter a part is, just after it starts: 0.45, easing out to 0 at its end. */

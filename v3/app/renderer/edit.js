@@ -7,7 +7,7 @@ import { AudioPlayer, bufferPeaks } from './audio.js';
 import { confirmBox, debounce, el, fmtClock, fmtTs, hint, menu } from './ui.js';
 import { icon, setIcon } from './icons.js';
 import { buildLanes, defaultChoice, formatBadge, lineAt } from './model.js';
-import { CAP, History, apply, docFrom, dragStart, dragWord, handles, insertBarTime, rangeTimes, replay, rowLayout, selectionRange, timesOp, toLines, wordAt } from './edits.js';
+import { CAP, History, apply, docFrom, dragStart, dragWord, handles, insertBarTime, rangeTimes, separateOp, replay, rowLayout, selectionRange, timesOp, toLines, wordAt } from './edits.js';
 import { SongList } from './songlist.js';
 import { Timeline, flash } from './timeline.js';
 
@@ -81,9 +81,10 @@ export class EditPage {
 
     const seek = (t) => this.seek(t);
     const laneMenu = (lane, bar, t, e) => this.laneMenu(lane, bar, t, e);
-    this.ov = new Timeline('overview', { onSeek: seek, onScrub: seek, onLane: (l) => this.chooseLane(l), laneMenu });
-    this.zm = new Timeline('zoom', { onSeek: seek, onScrub: seek, onLane: (l) => this.chooseLane(l), laneMenu,
-      edit: { begin: (h) => this.dragBegin(h), move: (h, t) => this.dragMove(h, t), end: (h) => this.dragEnd(h),
+    const scrub = { onScrubStart: () => this.audio.scrubStart(), onScrubEnd: () => this.audio.scrubEnd() };
+    this.ov = new Timeline('overview', { onSeek: seek, onScrub: seek, onLane: (l) => this.chooseLane(l), laneMenu, ...scrub });
+    this.zm = new Timeline('zoom', { onSeek: seek, onScrub: seek, onLane: (l) => this.chooseLane(l), laneMenu, ...scrub,
+      edit: { begin: (h) => this.dragBegin(h), move: (h, t, shift) => this.dragMove(h, t, shift), end: (h) => this.dragEnd(h),
         menu: (at, e) => this.barMenu(at.i, at.t, e) } });
     this.zm.span = this.s.view_seconds || 8;
 
@@ -91,6 +92,7 @@ export class EditPage {
     this.viewBtn = el('button', { class: 'view-btn', onclick: () => this.viewMenu() });
     this.lyr = el('div', { class: 'lyrics' });
     this.lastWidth = 0;
+    new ResizeObserver(debounce(() => this.updateHiPeaks(), 200)).observe(this.zm.el);   // sharper or wider: new peaks
     new ResizeObserver(() => {                     // a new width: rescale the bars (not while typing or dragging)
       const w = this.lyr.clientWidth;
       if (Math.abs(w - this.lastWidth) < 2 || this.listDragging || this.lyr.contains(document.activeElement)) return;
@@ -117,7 +119,7 @@ export class EditPage {
   setRows(rows) { this.list.setRows(rows); }
 
   settingsChanged(changed) {
-    if ('view_seconds' in changed) { this.zm.span = changed.view_seconds; this.renderLyrics(); }
+    if ('view_seconds' in changed) { this.zm.span = changed.view_seconds; this.renderLyrics(); this.updateHiPeaks(); }
     if ('show_heard' in changed || 'src_embedded' in changed || 'heard_min_confidence' in changed) this.relane();
     if ('heard_timing' in changed || 'heard_source' in changed || 'heard_model' in changed) this.refreshHeard();
     if ('playback_volume' in changed && document.activeElement !== this.vol) {
@@ -137,6 +139,8 @@ export class EditPage {
     this.peaks = null;
     this.buffers = { mix: null, vocals: null };
     this.vocalPeaks = null;
+    this.hiKey = null;
+    this.zm.setModel({ hiPeaks: null });
     this.useVocals = false;
     this.markSource();
     this.btnPlay.disabled = true;
@@ -197,11 +201,13 @@ export class EditPage {
       if (tok !== this.loadToken) return;
       this.peaks = bufferPeaks(this.audio.buffer, 100);
       this.buffers.mix = this.audio.buffer;
+      this.hiKey = null;
       this.btnPlay.disabled = false;
       if (this.resumeAt > 0 && this.resumeAt < this.audio.duration) this.audio.seek(this.resumeAt);
       this.resumeAt = 0;
       this.audioNote.textContent = this.copyNote;
       this.relane();
+      this.updateHiPeaks();
     } catch (e) {
       if (tok !== this.loadToken) return;
       this.audioNote.textContent = 'Can\'t play this file: ' + (e.message || e);
@@ -259,10 +265,23 @@ export class EditPage {
     if (d.state) this.audioNote.textContent = this.copyNote || '';
   }
 
+  /** Peaks for the close-up at its own resolution (device pixels across its seconds), so it's as sharp as the screen. */
+  updateHiPeaks() {
+    const buf = this.useVocals ? this.buffers && this.buffers.vocals : this.buffers && this.buffers.mix;
+    if (!buf || !this.zm.w) return;
+    const need = Math.ceil((this.zm.w * (window.devicePixelRatio || 1)) / Math.max(1, this.zm.span || 8));
+    const rate = Math.min(4000, Math.max(100, need));
+    const key = `${rate}|${this.useVocals}|${buf.length}`;
+    if (key === this.hiKey) return;
+    this.hiKey = key;
+    this.zm.setModel({ hiPeaks: { rate, vocals: this.useVocals, data: bufferPeaks(buf, rate) } });
+  }
+
   waveChanged() {
     const model = { peaks: this.useVocals ? this.vocalPeaks : this.peaks, vocals: this.useVocals };
     this.ov.setModel(model);
     this.zm.setModel(model);
+    this.updateHiPeaks();
   }
 
   audioProgress(d) {
@@ -520,10 +539,17 @@ export class EditPage {
   // drags in the close-up (a bar's start, a word mark)
   dragBegin(h) { this.dragDoc = this.doc; this.dragOp = null; }
 
-  dragMove(h, t) {
+  dragMove(h, t, shift = false) {
     const base = this.dragDoc;
     const ln = base[h.i];
     if (!ln) return;
+    if (shift) {                       // Shift: separate, leaving a gap, and move nothing else
+      const sep = separateOp(base, h, t);
+      this.dragOp = sep;
+      this.doc = sep ? apply(base, sep, this.duration()) : base;
+      this.changed();
+      return;
+    }
     let op;
     if (h.kind === 'start') {
       const st = dragStart(base, h.i, t);
@@ -566,6 +592,10 @@ export class EditPage {
       { label: w ? `Delete word “${w.text || '…'}”` : 'Delete word', disabled: !w || ln.words.length < 2,
         action: () => this.edit({ op: 'removeWord', i, j }) },
       { label: 'Delete bar', action: () => this.edit({ op: 'removeBar', i }), hint: 'The bar before it then lasts until the next one' },
+      { label: 'Merge with the previous bar', disabled: i === 0, action: () => this.edit({ op: 'mergeBars', i: i - 1 }),
+        hint: 'One bar; each part keeps its timing (as words)' },
+      { label: 'Merge with the next bar', disabled: !this.doc[i + 1], action: () => this.edit({ op: 'mergeBars', i }),
+        hint: 'One bar; each part keeps its timing (as words)' },
       '-',
       { label: 'Play from this bar', action: () => this.seek(ln.start) },
       ...this.controlItems(),
@@ -638,7 +668,7 @@ export class EditPage {
       const bar = el('div', { class: 'bar ro' + (ln.text ? '' : ' gap'), style: { width: Math.max(16, lay.total * pps) + 'px', '--lane': l.color } },
         ...lay.segs.map((sg) => el('span', { class: 'seg' + (sg.j >= 0 ? ' word' : ''), 'data-j': sg.j,
           style: { left: sg.x * pps + 'px', width: Math.max(6, sg.len * pps - 1) + 'px' }, text: sg.text,
-          title: sg.conf !== undefined ? `${Math.round(sg.conf * 100)}% sure` : '' })),
+          hint: () => (sg.j >= 0 ? `“${sg.text || '…'}”  ·  ${sg.dur.toFixed(2)} s\n` : '') + `“${ln.text || 'gap'}”  ·  ${(ln.end - ln.start).toFixed(2)} s` })),
         ...lay.segs.filter((sg) => sg.j >= 1).map((sg) => el('div', { class: 'divide', style: { left: sg.x * pps + 'px' } })));
       bar.addEventListener('contextmenu', (e) => {
         e.preventDefault();
@@ -683,7 +713,6 @@ export class EditPage {
       const inp = el('input', { type: 'text', class: 'seg' + (sg.j >= 0 ? ' word' : '') + (sg.capped ? ' capped' : ''), spellcheck: 'false',
         placeholder: sg.j >= 0 ? '…' : '',
         style: { left: sg.x * pps + 'px', width: Math.max(6, sg.len * pps - 1) + 'px' } });
-      if (sg.capped) inp.title = `${sg.text ? '“' + sg.text + '” lasts' : 'Lasts'} ${sg.dur.toFixed(1)} s: drawn ${CAP} s long`;
       inp.value = sg.text;
       inp.dataset.i = i;
       inp.dataset.j = sg.j;
@@ -697,6 +726,8 @@ export class EditPage {
       inp.addEventListener('input', () => { inp.style.minWidth = Math.max(60, textWidth(inp) + 18) + 'px'; });
       inp.addEventListener('blur', (e) => this.commitField(inp, e.relatedTarget));
       inp.addEventListener('mousedown', (e) => this.segDown(e, inp));
+      hint(inp, () => (sg.j >= 0 ? `“${sg.text || '…'}”  ·  ${sg.dur.toFixed(2)} s\n` : '') +
+        `“${ln.text || 'gap'}”  ·  ${(ln.end - ln.start).toFixed(2)} s` + (sg.capped ? `\n(drawn ${CAP} s long)` : ''));
       bar.append(inp);
       if (sg.capped) bar.append(el('span', { class: 'cap', style: { left: (sg.x + sg.len) * pps - 2 + 'px' } }, icon('long', 12), `${sg.dur.toFixed(1)} s`));
     }
@@ -704,9 +735,11 @@ export class EditPage {
     const handle = (x, hit, tip) => {
       const key = hit.kind === 'start' ? `s:${hit.i}` : `w:${hit.i}:${hit.j}`;
       const hd = el('div', { class: 'handle' + (hit.kind === 'start' && hit.i === i ? ' start' : '') + (hit.i !== i ? ' end' : ''),
-        style: { left: x - 4 + 'px' }, hint: tip + '\nCtrl+click: select (with others: everything between) · drag a selection to move it, Ctrl+drag to stretch it' });
+        style: { left: x - 4 + 'px' }, hint: tip + '\nShift+drag: leave a gap instead · Ctrl+click: select (with others: everything between) · ' +
+          'drag a selection to move it, Ctrl+drag to stretch it · right-click: separate or merge' });
       hd.dataset.key = key;
       hd.addEventListener('mousedown', (e) => this.listDragStart(e, hit, key));
+      hd.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); this.handleMenu(hit, i, e); });
       bar.append(hd);
     };
     handle(0, { kind: 'start', i }, 'Drag to move where this bar starts');
@@ -734,6 +767,21 @@ export class EditPage {
     row.addEventListener('mousedown', (e) => { if (!e.target.closest('.seg, .handle, .ts')) this.bandStart(e, null); });
     this.paintRow(row);
     return row;
+  }
+
+  /** Right-click on an edge or a divide: separate there, or merge across it. */
+  handleMenu(hit, row, e) {
+    const items = [];
+    if (hit.kind === 'word') {
+      const w = this.doc[hit.i].words[hit.j];
+      items.push({ label: 'Separate into a new bar here', hint: `“${w.text || '…'}” and what follows become a bar of their own`,
+        action: () => this.edit({ op: 'insertBar', after: hit.i, t: w.t }) });
+    } else if (hit.i === row) {
+      items.push({ label: 'Merge with the previous bar', disabled: row === 0, action: () => this.edit({ op: 'mergeBars', i: row - 1 }) });
+    } else {
+      items.push({ label: 'Merge with the next bar', action: () => this.edit({ op: 'mergeBars', i: row }) });
+    }
+    menu([...items, ...this.controlItems()], e.clientX, e.clientY);
   }
 
   /** The time at x pixels into a row's bar (inside a part drawn shorter than it lasts: its first CAP seconds). */
@@ -811,7 +859,7 @@ export class EditPage {
     const move = (ev) => {
       if (!mode) { if (Math.abs(ev.clientX - x0) < 3) return; begin(); }
       const t = Math.max(0, t0 + (ev.clientX - x0) / pps);
-      if (mode === 'single') { this.dragMove(hit, t); return; }
+      if (mode === 'single') { this.dragMove(hit, t, ev.shiftKey); return; }
       const times = rangeTimes(base, hs, lo, hi, grab, t, mode === 'scale', this.duration());
       this.dragOp = timesOp(base, hs, lo, times);
       this.doc = apply(base, this.dragOp, this.duration());
@@ -926,7 +974,13 @@ export class EditPage {
     this.audio.seek(t);
     if (!this.audio.playing) this.audio.play();
   }
-  seek(t) { this.audio.seek(t); }
+  seek(t) {
+    this.audio.seek(t);
+    if (this.audio.scrubbing) {                       // held on the waveform: a snatch of sound where the mouse is
+      const now = performance.now();
+      if (now - (this.lastGrain || 0) > 45) { this.lastGrain = now; this.audio.grain(this.audio.offset); }
+    }
+  }
   nudge(d) { this.audio.seek(this.audio.position() + d); }
   toLastStop() { if (this.lastStop !== null) this.audio.seek(this.lastStop); }
 

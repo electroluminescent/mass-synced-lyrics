@@ -11,6 +11,8 @@
 //   {op:'removeBar', i}
 //   {op:'times', i, start, words}   where the line and each of its words start (drags)
 //   {op:'batch', ops}               several of these as one step (moving or scaling a selection)
+//   {op:'insertGap', before, t}     a gap (an empty line) starting at t, before line `before`
+//   {op:'mergeBars', i}             line i+1 joined onto line i (each keeps its timing, as words); a gap is just removed
 
 export const MIN = 0.05;          // the shortest a word or bar can be (s)
 
@@ -84,6 +86,26 @@ export function apply(doc, op, duration) {
       const bar = { start: t, end: ln.end, text: '', words: moved };
       if (moved.length) { moved[0].t = t; settle(bar); }
       d.splice(op.after + 1, 0, bar);
+      break;
+    }
+    case 'insertGap': {
+      const at = op.before;
+      const prev = d[at - 1];
+      if (!prev) throw new Error('no line before');
+      const lastWord = prev.words.length ? prev.words[prev.words.length - 1].t : prev.start;
+      if (op.t <= lastWord + MIN / 2 || (d[at] && op.t >= d[at].start - MIN / 2)) throw new Error('no room for a gap there');
+      d.splice(at, 0, { start: op.t, end: d[at] ? d[at].start : prev.end, text: '', words: [] });
+      break;
+    }
+    case 'mergeBars': {
+      const a = L(op.i), b = L(op.i + 1);
+      if (!b.text) { d.splice(op.i + 1, 1); break; }          // the gap after it: the bar just runs on
+      if (!a.text) { d.splice(op.i, 1); break; }               // a gap before it: removed
+      const wa = a.words.length ? a.words : [{ t: a.start, text: a.text }];
+      const wb = b.words.length ? b.words : [{ t: b.start, text: b.text }];
+      a.words = [...wa, ...wb];
+      a.text = joinWords(a.words);
+      d.splice(op.i + 1, 1);
       break;
     }
     case 'removeBar':
@@ -259,3 +281,39 @@ export function timesOp(doc, hs, lo, times) {
   });
   return { op: 'batch', ops: [...lines.values()] };
 }
+
+/** Shift-dragging an edge or divide: it separates instead of moving. The side you drag away from stays where it
+ *  was; a gap fills the space between (an empty line between bars, an empty segment between words). Nothing else
+ *  moves. Returns the edit, or null when there's no room. */
+export function separateOp(doc, h, t) {
+  const ln = doc[h.i];
+  if (h.kind === 'start') {
+    if (h.i === 0) return null;
+    const p = ln.start;
+    if (t > p) {                                                       // this bar starts later; a gap before it
+      const hi = ln.words.length > 1 ? ln.words[1].t - MIN : ln.end - MIN;
+      const nt = Math.min(t, hi);
+      if (nt < p + MIN) return null;
+      const words = ln.words.map((w, k) => (k === 0 ? nt : w.t));
+      return { op: 'batch', ops: [{ op: 'times', i: h.i, start: r3(nt), words: words.map(r3) }, { op: 'insertGap', before: h.i, t: r3(p) }] };
+    }
+    const prev = doc[h.i - 1];
+    const lo = (prev.words.length ? prev.words[prev.words.length - 1].t : prev.start) + MIN;
+    const nt = Math.max(t, lo);                                        // the bar before ends earlier; a gap after it
+    if (nt > p - MIN) return null;
+    return { op: 'insertGap', before: h.i, t: r3(nt) };
+  }
+  const p = ln.words[h.j].t;
+  if (t > p) {                                                         // this word starts later; a gap before it
+    const hi = h.j + 1 < ln.words.length ? ln.words[h.j + 1].t - MIN : ln.end - MIN;
+    const nt = Math.min(t, hi);
+    if (nt < p + MIN) return null;
+    const words = ln.words.map((w, k) => (k === h.j ? nt : w.t));
+    return { op: 'batch', ops: [{ op: 'times', i: h.i, start: ln.start, words: words.map(r3) }, { op: 'insertWord', i: h.i, t: r3(p) }] };
+  }
+  const nt = Math.max(t, ln.words[h.j - 1].t + MIN);                  // the word before ends earlier; a gap after it
+  if (nt > p - MIN) return null;
+  return { op: 'insertWord', i: h.i, t: r3(nt) };
+}
+
+const r3 = (t) => Math.round(t * 1000) / 1000;

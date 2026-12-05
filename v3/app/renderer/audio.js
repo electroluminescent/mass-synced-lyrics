@@ -115,6 +115,39 @@ export class AudioPlayer {
 
   toggle() { this.playing ? this.pause() : this.play(); }
 
+  // ---- scrubbing: while the mouse is held, playback holds still; short snatches of sound follow the mouse
+  scrubStart() {
+    if (this.scrubbing) return;
+    this.scrubbing = { resume: this.playing };
+    if (this.playing) { this.offset = this.position(); this._kill(); this.playing = false; }   // no onStop: not a stop
+  }
+
+  /** A short snatch of the song at t (with soft edges), while scrubbing. */
+  grain(t, dur = 0.08) {
+    if (!this.buffer) return;
+    this._ensure();
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if (this._grain) { try { this._grain.stop(); } catch { /* ended */ } }
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.buffer;
+    const g = this.ctx.createGain();
+    const now = this.ctx.currentTime;
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(1, now + 0.008);
+    g.gain.setValueAtTime(1, now + dur - 0.012);
+    g.gain.linearRampToValueAtTime(0, now + dur);
+    src.connect(g);
+    g.connect(this.gain);
+    src.start(now, Math.max(0, Math.min(t, this.buffer.duration - dur)), dur);
+    this._grain = src;
+  }
+
+  scrubEnd() {
+    const s = this.scrubbing;
+    this.scrubbing = null;
+    if (s && s.resume) this.play();                         // carries on from where it was let go
+  }
+
   seek(t) {
     t = Math.max(0, Math.min(Number(t) || 0, this.duration || 0));
     if (this.playing) {

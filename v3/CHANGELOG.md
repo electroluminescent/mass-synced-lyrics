@@ -1,5 +1,18 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.6
+- **Shift+drag** an edge or a divide (list or close-up): it separates instead of moving: the side you drag away
+  from stays, a gap fills the space, and nothing else is pushed.
+- Right-click a divide: **Separate into a new bar here**; a bar's start or end: **Merge with the previous / next bar**
+  (also in a bar's menu). Merged parts keep their timing, as words.
+- **Scrubbing holds playback:** while the mouse is held on a waveform, short snatches of the song follow it; playback
+  carries on from there when you let go.
+- The close-up has a tick (and its time) under every word of the Edited timeline; they win over the regular ticks
+  where they'd overlap. The timelines' "Whole song" / "Close-up" headers are gone.
+- Hovering a word or bar (list or timeline) shows it in full with its length.
+- The close-up's waveform is drawn at your screen's resolution (one column per device pixel, from peaks made for
+  its width and zoom).
+
 ## 3.0.0-alpha.5
 - **Interpret Lyrics from audio no longer hangs on "Starting…".** On Windows, a library loading its DLL (numpy's OpenBLAS)
   waited for the engine's standard input, which another thread was reading: the engine now reads its requests from

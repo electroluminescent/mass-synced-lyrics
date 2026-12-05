@@ -114,3 +114,35 @@ test('edges and divides: selecting two selects everything between; moved togethe
   d = E.apply(doc, E.timesOp(doc, hs, lo, times), 10);
   assert.equal(d[0].end, 5);
 });
+
+test('Shift-drag separates (a gap, nothing else moves); separate into a new bar; merge bars', async () => {
+  const E = await load();
+  const doc = E.docFrom({ synced: true, lines: [
+    { start: 1, end: 4, text: 'a b c', words: [[1, 'a'], [2, 'b'], [3, 'c']] },
+    { start: 4, end: 6, text: 'd', words: [] },
+    { start: 6, end: 9, text: 'e', words: [] },
+  ] }, 10);
+  // a word divide dragged right: "b" starts later, a gap where it was; "a" and "c" stay
+  let d = E.apply(doc, E.separateOp(doc, { kind: 'word', i: 0, j: 1 }, 2.4), 10);
+  assert.deepEqual(d[0].words.map((w) => [w.t, w.text]), [[1, 'a'], [2, ''], [2.4, 'b'], [3, 'c']]);
+  // dragged left: "a" ends earlier
+  d = E.apply(doc, E.separateOp(doc, { kind: 'word', i: 0, j: 1 }, 1.5), 10);
+  assert.deepEqual(d[0].words.map((w) => [w.t, w.text]), [[1, 'a'], [1.5, ''], [2, 'b'], [3, 'c']]);
+  // a bar's start dragged right: a gap line before it; the bar before still ends at 4
+  d = E.apply(doc, E.separateOp(doc, { kind: 'start', i: 1 }, 4.5), 10);
+  assert.deepEqual(d.map((l) => [l.start, l.text]), [[1, 'a b c'], [4, ''], [4.5, 'd'], [6, 'e']]);
+  // dragged left: the bar before ends earlier, this one still starts at 4
+  d = E.apply(doc, E.separateOp(doc, { kind: 'start', i: 1 }, 3.5), 10);
+  assert.deepEqual(d.map((l) => [l.start, l.text]), [[1, 'a b c'], [3.5, ''], [4, 'd'], [6, 'e']]);
+  assert.equal(E.separateOp(doc, { kind: 'start', i: 1 }, 2.5) && E.separateOp(doc, { kind: 'start', i: 1 }, 2.5).t, 3.05);   // not before "c"
+  // separate into a new bar at "b"
+  d = E.apply(doc, { op: 'insertBar', after: 0, t: 2 }, 10);
+  assert.deepEqual(d.map((l) => [l.start, l.text]), [[1, 'a'], [2, 'b c'], [4, 'd'], [6, 'e']]);
+  // merge "d" and "e": one bar, each keeps its time as a word
+  d = E.apply(doc, { op: 'mergeBars', i: 1 }, 10);
+  assert.deepEqual(d.map((l) => [l.start, l.text]), [[1, 'a b c'], [4, 'd e']]);
+  assert.deepEqual(d[1].words.map((w) => [w.t, w.text]), [[4, 'd'], [6, 'e']]);
+  // merge across a gap: the gap goes
+  d = E.apply(E.apply(doc, { op: 'insertGap', before: 2, t: 5 }, 10), { op: 'mergeBars', i: 1 }, 10);
+  assert.deepEqual(d.map((l) => [l.start, l.text]), [[1, 'a b c'], [4, 'd'], [6, 'e']]);
+});
