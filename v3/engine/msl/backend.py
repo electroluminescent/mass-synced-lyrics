@@ -244,7 +244,10 @@ class Backend:
         got = heard.cached(path, self.store.get("heard_model"), self.store.get("heard_source")) or heard.cached(path)
         if not got:
             return {"status": "none" if ok else "unavailable", "why": why, "words": []}
-        return {"status": "ready", "why": why, **heard.timed(got, self.store.get("heard_timing"))}
+        gaps = bool(self.store.get("heard_gaps"))
+        if gaps:
+            got = heard.add_voiced(path, got)
+        return {"status": "ready", "why": why, **heard.timed(got, self.store.get("heard_timing"), gaps)}
 
     def heard_get(self, id: str) -> dict:  # noqa: A002
         t = self.library.get(id)
@@ -302,7 +305,7 @@ class Backend:
                            f"{'the vocals' if opts['heard_source'] == 'vocals' else 'the whole mix'}.")
             res = heard.extract(t.path, model=opts["heard_model"], device=opts["heard_device"],
                                 language=opts["heard_language"].strip(), hint=hint if opts["heard_hint"] else "",
-                                source=opts["heard_source"], timing=opts["heard_timing"], cancel=cancel,
+                                source=opts["heard_source"], timing=opts["heard_timing"], gaps=bool(opts.get("heard_gaps", True)), cancel=cancel,
                                 progress=progress, note=lambda n: post(self.event, "heard", {"id": id, "text": n}),
                                 words_cb=lambda w: post(self.event, "heard", {"id": id, "add": w} if w is not None else {"id": id, "reset": True}),
                                 log=lambda m: post(self.log, m))

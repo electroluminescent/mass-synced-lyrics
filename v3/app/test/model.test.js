@@ -87,3 +87,19 @@ test('the song list grouped by artist and album, or by folders', async () => {
   const items = m.flattenTree(f, new Set([f.children[0].children[0].key]));
   assert.deepEqual(items.map((i) => (i.kind === 'group' ? i.node.label : i.row.id)), ['C:\\Music', 'X\\One', 'Y', '3']);
 });
+
+test('the waveform stays in time with the timelines at any resolution', async () => {
+  const { bufferPeaks } = await import(pathToFileURL(path.join(__dirname, '..', 'renderer', 'audio.js')).href);
+  for (const sampleRate of [44100, 48000]) {
+    const len = sampleRate * 200, data = new Float32Array(len);
+    for (const t of [3, 61.5, 187.25]) data[Math.round(t * sampleRate)] = 1;               // clicks at known times
+    const buf = { length: len, numberOfChannels: 1, sampleRate, getChannelData: () => data };
+    for (const rate of [100, 733, 1300, 2999]) {
+      const p = bufferPeaks(buf, rate);
+      for (const t of [3, 61.5, 187.25]) {
+        const i = Math.floor(t * rate);                                                    // where it's drawn
+        assert.ok(Math.max(p[i - 1] || 0, p[i], p[i + 1] || 0) === 255, `${sampleRate} Hz, ${rate}/s: click at ${t} s not at ${i}`);
+      }
+    }
+  }
+});

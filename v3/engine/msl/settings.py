@@ -164,6 +164,10 @@ SCHEMA: tuple[Setting, ...] = (
             "vocals). Switching doesn't listen again. Coming next: forced alignment (wav2vec2 / MMS, the most "
             "exact) and stable-ts.", "choice", "onsets", LIVE,
             choices=(("onsets", "Snap to sung sounds"), ("whisper", "Whisper's own times"))),
+    Setting("heard_gaps", "heard", "Gaps where the singing stops",
+            "Whisper gives each word until the next one starts, so its words touch. With this on, each word ends "
+            "where the vocals go quiet and starts where they start again, leaving the gaps that are sung. Needs "
+            "Listen to: the vocals. Switching doesn't listen again.", "bool", True, LIVE),
     Setting("heard_language", "heard", "Language",
             "The language sung, as a code (en, ja, es…). Empty: detected from the song.", "text", "", LIVE),
     Setting("heard_hint", "heard", "Hint with the chosen lyrics",

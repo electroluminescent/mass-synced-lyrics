@@ -30,3 +30,28 @@ def test_vocals_stft_round_trip():
     x = np.random.default_rng(1).standard_normal((2, 1024 * 255)).astype("float32")
     y = sp.istft(sp.stft(x), x.shape[1])
     assert np.abs(x - y)[:, 4000:-4000].max() < 1e-4
+
+
+def test_words_get_the_gaps_that_are_sung():
+    import numpy as np
+    from msl import heard
+    sr = 16000
+    a = np.zeros(sr * 5, "float32")
+    t = np.arange(sr * 5) / sr
+    for s, e in ((1.0, 1.6), (2.2, 3.0), (3.5, 4.2)):            # three sung stretches, quiet between
+        m = (t >= s) & (t < e)
+        a[m] = 0.3 * np.sin(2 * np.pi * 330 * t[m])
+    a += 0.0005 * np.random.default_rng(1).standard_normal(len(a)).astype("float32")
+    spans = heard.voiced(a)
+    assert [[round(x, 1) for x in sp] for sp in spans] == [[1.0, 1.6], [2.2, 3.0], [3.5, 4.2]], spans
+    # Whisper's words touch; the second runs over the pause before the third (its boundary is late)
+    words = [[0.9, 2.2, "one", 0.9], [2.2, 3.7, "two", 0.9], [3.7, 4.4, "three", 0.9]]
+    got = heard.trim_to_voice(words, spans)
+    assert abs(got[0][1] - 1.63) < 0.03                         # "one" ends where the singing stops
+    assert abs(got[1][0] - 2.17) < 0.03                         # "two" starts where it starts again
+    assert abs(got[1][1] - 3.03) < 0.03 and abs(got[2][0] - 3.47) < 0.03   # the pause splits "two" / "three"
+    assert [w[2] for w in got] == ["one", "two", "three"]
+    # kept with the result: switching gaps off gives Whisper's times back without listening again
+    res = {"raw": words, "onsets": [], "voiced": spans, "source": "vocals"}
+    assert heard.timed(res, "whisper", gaps=False)["words"] == words
+    assert heard.timed(res, "whisper", gaps=True)["words"] == got

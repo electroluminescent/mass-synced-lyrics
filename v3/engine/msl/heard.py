@@ -9,8 +9,12 @@ Word timing, switchable without listening again (Settings ▸ Extracting lyrics 
   whisper   Whisper's own word times (from where its attention falls; often a little early or late)
   onsets    Whisper's words, each start moved to the nearest place where a sung sound starts (an onset in the
             vocals' spectrum), when there's one close by
-What was heard (the words and Whisper's times) and the onsets are kept per file, model and source, so changing
-the timing method only re-times them.
+Gaps (Settings ▸ Interpreting lyrics ▸ Gaps where the singing stops), from the vocals only: Whisper gives each word
+until the next one starts, so its words touch even across a breath. Where the vocals are quiet (voiced(): their
+loudness 10 ms at a time against the song's loud singing), a word's end is pulled back to where the singing
+stops, and its start forward to where it starts, leaving the gaps that are sung.
+What was heard (the words and Whisper's times), the onsets and the voiced stretches are kept per file, model and
+source, so changing the timing method or the gaps only re-times them.
 """
 from __future__ import annotations
 
@@ -145,11 +149,128 @@ def snap_to_onsets(words: list, ons: list, before: float = 0.30, after: float = 
     return out
 
 
-def timed(result: dict, timing: str) -> dict:
+def voiced(audio, rate: int = SAMPLE_RATE) -> list[list[float]]:
+    """Where the (separated) vocals are singing: [[start, end]] in seconds. Loudness in 10 ms steps (30 ms windows):
+    singing is within 15 dB of the loudest singing around it (±0.75 s), so a breath or a pause shows even with the
+    reverb that separation leaves; short dips (consonants) are bridged and blips dropped."""
+    import numpy as np
+
+    hop = rate // 100
+    frames = len(audio) // hop
+    if frames < 10:
+        return []
+    e = (audio[:frames * hop].astype("float32").reshape(frames, hop) ** 2).mean(axis=1)
+    e = np.convolve(e, np.ones(3, dtype="float32") / 3, mode="same")           # 30 ms windows
+    db = 10 * np.log10(e + 1e-10)
+    loud, floor = np.percentile(db, 95), np.percentile(db, 10)
+    if loud - floor < 12:                        # no clear singing against silence: nothing to say
+        return []
+    k = 75
+    local = np.lib.stride_tricks.sliding_window_view(np.pad(db, k, mode="edge"), 2 * k + 1).max(axis=1)
+    on = db > np.maximum(local - 15.0, floor + 0.25 * (loud - floor))
+    runs, start = [], None
+    for i, v in enumerate(on):
+        if v and start is None:
+            start = i
+        elif not v and start is not None:
+            runs.append([start, i])
+            start = None
+    if start is not None:
+        runs.append([start, frames])
+    merged = []
+    for a, b in runs:
+        if merged and a - merged[-1][1] <= 8:    # dips up to 80 ms: one sung stretch
+            merged[-1][1] = b
+        else:
+            merged.append([a, b])
+    return [[round(a * hop / rate, 2), round(b * hop / rate, 2)] for a, b in merged if b - a >= 4]
+
+
+def _pieces(spans: list, starts: list, s: float, e: float) -> list:
+    import bisect
+    i = max(0, bisect.bisect_right(starts, s) - 1)
+    out = []
+    while i < len(spans) and spans[i][0] < e:
+        a, b = spans[i]
+        if b > s:
+            out.append((max(a, s), min(b, e)))
+        i += 1
+    return out
+
+
+def trim_to_voice(words: list, spans: list, lead: float = 0.12, tail: float = 0.10, keep: float = 0.03,
+                  pause: float = 0.2) -> list:
+    """Each word kept to where it's sung.
+    - A pause of `pause` s or more inside a word that touches its neighbour is where one word ends and the other
+      starts: the word keeps the longer side of it, and the neighbour gets the other side (Whisper's boundary
+      between them is often late or early).
+    - Then a start in silence for more than `lead` moves to where the singing starts, and an end in silence for
+      more than `tail` moves back to where it stops (`keep` s of each edge stays).
+    A word with no singing under it keeps its times."""
+    out = [list(w) for w in words]
+    if not spans:
+        return out
+    starts = [a for a, _ in spans]
+    touch = 0.05
+    for k, w in enumerate(out):
+        p = _pieces(spans, starts, w[0], w[1])
+        if len(p) < 2:
+            continue
+        gaps = [(p[n + 1][0] - p[n][1], n) for n in range(len(p) - 1)]
+        size, n = max(gaps)
+        if size < pause:
+            continue
+        g0, g1 = p[n][1], p[n + 1][0]
+        before = sum(b - a for a, b in p[:n + 1])
+        after = sum(b - a for a, b in p[n + 1:])
+        nxt = out[k + 1] if k + 1 < len(out) else None
+        prv = out[k - 1] if k else None
+        if before >= after and nxt is not None and nxt[0] - w[1] < touch and g1 - keep > w[0]:
+            w[1] = round(g0 + keep, 3)                               # the word ends at the pause …
+            nxt[0] = round(min(g1 - keep, nxt[1] - 0.06), 3)         # … and the next one starts after it
+        elif after > before and prv is not None and w[0] - prv[1] < touch and g1 - keep < w[1]:
+            prv[1] = round(max(g0 + keep, prv[0] + 0.06), 3)         # the previous word ends at the pause …
+            w[0] = round(g1 - keep, 3)                               # … and this one starts after it
+    for w in out:
+        s, e = w[0], w[1]
+        p = _pieces(spans, starts, s, e)
+        if not p:
+            continue
+        first, last = p[0][0], p[-1][1]
+        if first - s > lead:
+            s = max(w[0], first - keep)
+        if e - last > tail:
+            e = min(w[1], last + keep)
+        if e - s >= 0.06:
+            w[0], w[1] = round(s, 3), round(e, 3)
+    return out
+
+
+def timed(result: dict, timing: str, gaps: bool = True) -> dict:
     """The words heard, timed by the chosen method (from what was kept: no listening again)."""
     raw = result.get("raw") or result.get("words") or []
     words = snap_to_onsets(raw, result.get("onsets") or []) if timing == "onsets" else [list(w) for w in raw]
-    return {**{k: v for k, v in result.items() if k not in ("raw", "onsets")}, "words": words, "timing": timing}
+    if gaps and result.get("voiced"):
+        words = trim_to_voice(words, result["voiced"])
+    return {**{k: v for k, v in result.items() if k not in ("raw", "onsets", "voiced")}, "words": words,
+            "timing": timing, "gaps": bool(gaps and result.get("voiced"))}
+
+
+def add_voiced(path: str, result: dict) -> dict:
+    """Older results from the vocals: work out where they're sung now (once) and keep it with them."""
+    if result.get("voiced") is not None or result.get("source") != "vocals":
+        return result
+    from . import vocals
+    vp = vocals.cached(path)
+    if not vp:
+        return result
+    result = {**result, "voiced": voiced(load_audio(vp))}
+    try:
+        with open(_cache_path(path, result.get("model", ""), "vocals"), "w", encoding="utf-8") as fh:
+            json.dump(result, fh, ensure_ascii=False)
+    except OSError:
+        pass
+    return result
 
 
 # ---------------------------------------------------------------- listening
@@ -220,7 +341,7 @@ def _model(name: str, device: str, path: str):
 
 
 def extract(path: str, *, model: str = "small", device: str = "auto", language: str = "", hint: str = "",
-            source: str = "vocals", timing: str = "whisper", progress=None, cancel: threading.Event | None = None,
+            source: str = "vocals", timing: str = "whisper", gaps: bool = True, progress=None, cancel: threading.Event | None = None,
             note=None, words_cb=None, log=None) -> dict:
     """Listen to the song. progress(fraction, text) over the whole job; words_cb(new words) as they're heard.
     Returns {"words", "raw", "onsets", "model", "device", "language", "source", "timing", "seconds"}."""
@@ -257,6 +378,11 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
     audio = load_audio(audio_path)
     duration = len(audio) / SAMPLE_RATE if len(audio) else 0.0
     ons = onsets(audio)
+    spans = voiced(audio) if source == "vocals" else []
+
+    def retime(ws):
+        ws = snap_to_onsets(ws, ons) if timing == "onsets" else ws
+        return trim_to_voice(ws, spans) if gaps and spans else ws
     if get_gpu:
         a, b = stages["gpu"]
         if log:
@@ -295,16 +421,16 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
                         new.append([round(w.start, 3), round(w.end, 3), text, round(float(w.probability), 3)])
                 words += new
                 if new and words_cb:
-                    words_cb(snap_to_onsets(new, ons) if timing == "onsets" else new)
+                    words_cb(retime(new))
                 if duration:
                     f = min(1.0, seg.end / duration)
                     prog(listen0 + (1 - listen0) * f, f"Listening {f * 100:.0f}% · {len(words)} words")
-            result = {"raw": words, "onsets": ons, "model": model, "device": dev, "source": source,
+            result = {"raw": words, "onsets": ons, "voiced": spans, "model": model, "device": dev, "source": source,
                       "language": getattr(info, "language", ""), "seconds": round(time.monotonic() - t0, 1),
                       "made": time.time()}
             with open(_cache_path(path, model, source), "w", encoding="utf-8") as fh:
                 json.dump(result, fh, ensure_ascii=False)
-            return timed(result, timing)
+            return timed(result, timing, gaps)
         except Cancelled:
             raise
         except Exception as e:                   # e.g. no CUDA libraries: try the CPU next

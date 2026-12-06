@@ -154,7 +154,7 @@ export class EditPage {
   settingsChanged(changed) {
     if ('view_seconds' in changed) { this.zm.span = changed.view_seconds; this.renderLyrics(); this.updateHiPeaks(); }
     if ('show_heard' in changed || 'src_embedded' in changed || 'heard_min_confidence' in changed) this.relane();
-    if ('heard_timing' in changed || 'heard_source' in changed || 'heard_model' in changed) this.refreshHeard();
+    if ('heard_timing' in changed || 'heard_gaps' in changed || 'heard_source' in changed || 'heard_model' in changed) this.refreshHeard();
     if ('playback_volume' in changed && document.activeElement !== this.vol) {
       this.vol.value = changed.playback_volume; this.volLbl.textContent = changed.playback_volume + '%'; this.audio.setVolume(changed.playback_volume);
     }

@@ -171,12 +171,14 @@ export function bufferPeaks(buf, rate = 100) {
   // 1/rate s, scaled so the loudest is 255 (a Uint8Array, rate values a second).
   const len = buf.length, nch = buf.numberOfChannels;
   const ch = Array.from({ length: nch }, (_, c) => buf.getChannelData(c));
-  const step = Math.max(1, Math.floor(buf.sampleRate / rate));
+  // value i covers exactly [i / rate, (i + 1) / rate) s: a whole number of samples per value would put the
+  // waveform out of time with the timelines further and further into the song (e.g. 1300 a second at 44.1 kHz)
+  const step = buf.sampleRate / rate;
   const n = Math.max(1, Math.ceil(len / step));
   const raw = new Float32Array(n);
   let top = 0;
   for (let i = 0; i < n; i++) {
-    const a = i * step, b = Math.min(len, a + step);
+    const a = Math.floor(i * step), b = Math.min(len, Math.max(a + 1, Math.floor((i + 1) * step)));
     let m = 0;
     for (let j = a; j < b; j++) {
       let s = 0;

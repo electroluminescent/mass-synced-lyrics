@@ -46,7 +46,7 @@ export function buildLanes(open, settings, choice, edited = null) {
       note: h.status === 'partial' ? (h.words.length ? '' : 'Listening…') : h.status === 'ready' ? (h.words.length ? '' : 'No words interpreted') : h.status === 'unavailable'
         ? 'Interpreting lyrics isn\'t available: ' + (h.why || '') : 'Not interpreted yet: press Interpret Lyrics from audio',
       title: h.status === 'ready' ? `Words interpreted from the ${h.source === 'mix' ? 'whole mix' : 'vocals'} (${h.model}, ${String(h.device || '').toUpperCase()}${h.language ? ', ' + h.language : ''}; ` +
-        `timing: ${h.timing === 'onsets' ? 'snapped to sung sounds' : 'Whisper'}), ` +
+        `timing: ${h.timing === 'onsets' ? 'snapped to sung sounds' : 'Whisper'}${h.gaps ? ', with the gaps where the singing stops' : ''}), ` +
         `brighter the surer. Dimmed: below ${Math.round(minConf * 100)}% (Confident from).\nRight-click a word to include or leave it out.` : '',
       bars: (h.words || []).map((w) => ({ start: w[0], end: Math.max(w[1], w[0] + 0.05), text: w[2], words: [], conf: w[3] ?? 1 })) });
   }

@@ -1,5 +1,18 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.10
+- **Interpreted words have the gaps that are sung.** Whisper gives each word until the next one starts, so its
+  words touched even across a breath (185 of 195 in a test song). From the isolated vocals, each word now ends
+  where the singing stops and starts where it starts again (a dip of 15 dB below the singing around it), and a
+  pause inside a word that touches its neighbour becomes the boundary between them. In a test song (195 words,
+  Snap to sung sounds) the gaps of 0.1 s or more went from 33 to 43, e.g. "hesitates · Only" and "Like · a";
+  words sung legato still touch. Setting: Interpreting
+  lyrics ▸ Gaps where the singing stops (on; vocals only; switching doesn't listen again). Earlier results get it
+  the next time the song is opened.
+- **The close-up waveform is in time with the timelines again.** Its peaks were made a whole number of samples
+  apart, so at most zoom levels the waveform drifted further from the lyrics the later in the song (about 1.6 s
+  by one minute). Checked by a test at several resolutions and sample rates.
+
 ## 3.0.0-alpha.9
 - **Interpreting on an NVIDIA GPU works:** the first time NVIDIA GPU is chosen, NVIDIA's CUDA libraries (cuBLAS and
   cuDNN, about 1.2 GB, from NVIDIA's packages on PyPI, checksums checked) are downloaded into the cache, with
