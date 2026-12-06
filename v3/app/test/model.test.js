@@ -103,3 +103,19 @@ test('the waveform stays in time with the timelines at any resolution', async ()
     }
   }
 });
+
+test('interpreted words in lines: a capital or a sentence end starts one, not every tenth word', async () => {
+  const { phrases } = await load();
+  const said = 'Only love never hesitates Only trust has a price to pay Like a flower in a hurricane I would die ' +
+    'before I walk away, walk away. And if we ever get there';
+  const words = said.split(' ').map((t, k) => [k * 0.4, (k + 1) * 0.4, t, 0.9]);         // touching, like Whisper's
+  for (const w of words.slice(17)) { w[0] += 0.5; w[1] += 0.5; }                         // a breath before "I would"
+  const lines = phrases(words, 30).filter((d) => d.text).map((d) => d.text);
+  assert.deepEqual(lines, ['Only love never hesitates', 'Only trust has a price to pay', 'Like a flower in a hurricane',
+    'I would die before I walk away, walk away.', 'And if we ever get there']);
+  // a new segment of what Whisper heard starts a line too; a line too long is split at its longest pause
+  const segs = [[0, 0.4, 'one', 1, 0], [0.4, 0.8, 'two', 1, 1]];
+  assert.equal(phrases(segs, 2).filter((d) => d.text).length, 2);
+  const long = Array.from({ length: 20 }, (_, k) => [k * 0.4 + (k >= 12 ? 0.3 : 0), k * 0.4 + 0.4 + (k >= 12 ? 0.3 : 0), 'la', 1]);
+  assert.deepEqual(phrases(long, 20).filter((d) => d.text).map((d) => d.text.split(' ').length), [12, 8]);
+});

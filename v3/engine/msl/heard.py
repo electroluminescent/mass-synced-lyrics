@@ -187,23 +187,26 @@ def voiced(audio, rate: int = SAMPLE_RATE) -> list[list[float]]:
 
 
 def _pieces(spans: list, starts: list, s: float, e: float) -> list:
+    """The sung stretches under [s, e]: (start, end) clipped to it, and the whole stretch's (start, end)."""
     import bisect
     i = max(0, bisect.bisect_right(starts, s) - 1)
     out = []
     while i < len(spans) and spans[i][0] < e:
         a, b = spans[i]
         if b > s:
-            out.append((max(a, s), min(b, e)))
+            out.append((max(a, s), min(b, e), a, b))
         i += 1
     return out
 
 
 def trim_to_voice(words: list, spans: list, lead: float = 0.12, tail: float = 0.10, keep: float = 0.03,
-                  pause: float = 0.2) -> list:
+                  pause: float = 0.15, split: bool = True) -> list:
     """Each word kept to where it's sung.
-    - A pause of `pause` s or more inside a word that touches its neighbour is where one word ends and the other
-      starts: the word keeps the longer side of it, and the neighbour gets the other side (Whisper's boundary
-      between them is often late or early).
+    - Whisper's words touch, and where a word reaches over a pause (`pause` s or more) one side of it is usually
+      its neighbour's: the held end of the word before (Whisper starts the next word too early, e.g. "I" during
+      the end of a held "hurricane"), or the start of the word after (it ends a word too late). A side whose
+      sung stretch lies mostly outside the word belongs to that neighbour: the word gives it back and keeps the
+      other side (the side before first). When both sides are the word's, it's a breath inside it.
     - Then a start in silence for more than `lead` moves to where the singing starts, and an end in silence for
       more than `tail` moves back to where it stops (`keep` s of each edge stays).
     A word with no singing under it keeps its times."""
@@ -212,25 +215,35 @@ def trim_to_voice(words: list, spans: list, lead: float = 0.12, tail: float = 0.
         return out
     starts = [a for a, _ in spans]
     touch = 0.05
-    for k, w in enumerate(out):
+    for k, w in enumerate(out if split else []):
         p = _pieces(spans, starts, w[0], w[1])
         if len(p) < 2:
             continue
-        gaps = [(p[n + 1][0] - p[n][1], n) for n in range(len(p) - 1)]
-        size, n = max(gaps)
+        size, n = max((p[m + 1][0] - p[m][1], m) for m in range(len(p) - 1))
         if size < pause:
             continue
         g0, g1 = p[n][1], p[n + 1][0]
-        before = sum(b - a for a, b in p[:n + 1])
-        after = sum(b - a for a, b in p[n + 1:])
+        # how much of the first / last stretch is sung outside the word (before it / after it)
+        out_before = max(0.0, w[0] - p[0][2])
+        out_after = max(0.0, p[-1][3] - w[1])
+        not_mine_before = out_before > p[0][1] - p[0][0]
+        not_mine_after = out_after > p[-1][1] - p[-1][0]
+        if not_mine_before:                  # the held end of the word before (checked first: Whisper often
+            keep_after = True                # starts the word after a held note too early)
+        elif not_mine_after:                 # the start of the word after
+            keep_after = False
+        else:
+            continue                         # both sides are the word's: a breath inside it
         nxt = out[k + 1] if k + 1 < len(out) else None
         prv = out[k - 1] if k else None
-        if before >= after and nxt is not None and nxt[0] - w[1] < touch and g1 - keep > w[0]:
-            w[1] = round(g0 + keep, 3)                               # the word ends at the pause …
-            nxt[0] = round(min(g1 - keep, nxt[1] - 0.06), 3)         # … and the next one starts after it
-        elif after > before and prv is not None and w[0] - prv[1] < touch and g1 - keep < w[1]:
-            prv[1] = round(max(g0 + keep, prv[0] + 0.06), 3)         # the previous word ends at the pause …
-            w[0] = round(g1 - keep, 3)                               # … and this one starts after it
+        if keep_after:
+            if prv is not None and w[0] - prv[1] < touch:
+                prv[1] = round(max(g0 + keep, prv[0] + 0.06), 3)    # the word before ends at the pause …
+            w[0] = round(min(g1 - keep, w[1] - 0.06), 3)             # … and this one starts after it
+        else:
+            if nxt is not None and nxt[0] - w[1] < touch:
+                nxt[0] = round(min(g1 - keep, nxt[1] - 0.06), 3)     # the word after starts after the pause …
+            w[1] = round(max(g0 + keep, w[0] + 0.06), 3)             # … and this one ends at it
     for w in out:
         s, e = w[0], w[1]
         p = _pieces(spans, starts, s, e)
@@ -246,12 +259,23 @@ def trim_to_voice(words: list, spans: list, lead: float = 0.12, tail: float = 0.
     return out
 
 
+def retime(words: list, timing: str, ons: list, spans: list | None) -> list:
+    """Whisper's words → their times: first the pauses sorted out (on Whisper's own boundaries, before snapping
+    can move them), then the starts snapped to sung sounds, then the edges kept to the singing again."""
+    words = [list(w) for w in words]
+    if spans:
+        words = trim_to_voice(words, spans)
+    if timing == "onsets":
+        words = snap_to_onsets(words, ons)
+        if spans:
+            words = trim_to_voice(words, spans, split=False)
+    return words
+
+
 def timed(result: dict, timing: str, gaps: bool = True) -> dict:
     """The words heard, timed by the chosen method (from what was kept: no listening again)."""
     raw = result.get("raw") or result.get("words") or []
-    words = snap_to_onsets(raw, result.get("onsets") or []) if timing == "onsets" else [list(w) for w in raw]
-    if gaps and result.get("voiced"):
-        words = trim_to_voice(words, result["voiced"])
+    words = retime(raw, timing, result.get("onsets") or [], result.get("voiced") if gaps else None)
     return {**{k: v for k, v in result.items() if k not in ("raw", "onsets", "voiced")}, "words": words,
             "timing": timing, "gaps": bool(gaps and result.get("voiced"))}
 
@@ -380,9 +404,6 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
     ons = onsets(audio)
     spans = voiced(audio) if source == "vocals" else []
 
-    def retime(ws):
-        ws = snap_to_onsets(ws, ons) if timing == "onsets" else ws
-        return trim_to_voice(ws, spans) if gaps and spans else ws
     if get_gpu:
         a, b = stages["gpu"]
         if log:
@@ -411,17 +432,18 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
                                           initial_prompt=(hint[:900] or None), vad_filter=False,
                                           condition_on_previous_text=False, beam_size=5)
             words = []
-            for seg in segments:
+            for seg_no, seg in enumerate(segments):
                 if cancel is not None and cancel.is_set():
                     raise Cancelled()
                 new = []
                 for w in seg.words or []:
                     text = (w.word or "").strip()
                     if text:
-                        new.append([round(w.start, 3), round(w.end, 3), text, round(float(w.probability), 3)])
+                        new.append([round(w.start, 3), round(w.end, 3), text, round(float(w.probability), 3),
+                                    seg_no])                 # the segment: Whisper's lines (lines in the list)
                 words += new
                 if new and words_cb:
-                    words_cb(retime(new))
+                    words_cb(retime(new, timing, ons, spans if gaps else None))
                 if duration:
                     f = min(1.0, seg.end / duration)
                     prog(listen0 + (1 - listen0) * f, f"Listening {f * 100:.0f}% · {len(words)} words")

@@ -6,7 +6,7 @@
 import { AudioPlayer, bufferPeaks } from './audio.js';
 import { confirmBox, debounce, el, fmtClock, fmtTs, hint, menu } from './ui.js';
 import { icon, setIcon } from './icons.js';
-import { LANE_COLORS, buildLanes, defaultChoice, formatBadge, lineAt } from './model.js';
+import { LANE_COLORS, buildLanes, defaultChoice, formatBadge, lineAt, phrases } from './model.js';
 
 const VOCALS_COLOR = 'oklch(69.7% 0.107 297.4)';   // the vocals' waveform colour
 import { CAP, History, apply, docFrom, dragStart, dragWord, handles, insertBarTime, rangeTimes, separateOp, replay, rowLayout, selectionRange, timesOp, toLines, wordAt } from './edits.js';
@@ -1155,22 +1155,3 @@ function textWidth(inp) {
 }
 
 /** Interpreted words as phrases for the list: a new phrase after a pause of 0.7 s or more, or every 10 words. */
-function phrases(words, duration) {
-  const out = [];
-  let cur = null;
-  for (const w of words) {
-    if (!cur || w[0] - cur.lastEnd >= 0.7 || cur.words.length >= 10) {
-      cur = { start: w[0], text: '', words: [], lastEnd: w[1] };
-      out.push(cur);
-    }
-    cur.words.push({ t: w[0], text: w[2], conf: w[3] });
-    cur.lastEnd = w[1];
-  }
-  const doc = [];
-  for (const p of out) {
-    doc.push({ start: p.start, text: p.words.map((w) => w.text).join(' '), words: p.words.length > 1 ? p.words : [] });
-    doc.push({ start: p.lastEnd, text: '', words: [] });                 // the pause after it
-  }
-  for (let i = 0; i < doc.length; i++) doc[i].end = i + 1 < doc.length ? doc[i + 1].start : Math.max(duration || 0, doc[i].start + 1);
-  return doc.filter((d, i) => d.text || (i + 1 < doc.length && doc[i + 1].start - d.start > 0.05));
-}

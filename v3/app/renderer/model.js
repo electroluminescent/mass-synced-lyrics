@@ -256,3 +256,43 @@ export function songsOf(node) {
   walk(node);
   return out;
 }
+
+/** The words interpreted, as view-only lines for the list. */
+export function phrases(words, duration) {
+  // The words interpreted, in lines. Whisper's words touch, so pauses alone don't show where a line starts; it
+  // does write lyrics as lines, though: a capital (other than I, I'm…) or the end of a sentence starts one, and
+  // so does a new segment of what it heard. A line too long to be one is split at its longest pause.
+  const I_WORDS = /^I('|’|$)/;
+  const starts = (w, prev, cur) => {
+    if (!cur) return true;
+    if (w[0] - prev[1] >= 0.6) return true;
+    if (w[4] !== undefined && prev[4] !== undefined && w[4] !== prev[4]) return true;
+    if (/[.?!]["”’)]*$/.test(prev[2])) return true;
+    const first = String(w[2]).replace(/^["“‘(¿¡]+/, '');
+    return cur.length >= 2 && /^\p{Lu}/u.test(first) && !I_WORDS.test(first);
+  };
+  const lines = [];
+  let cur = null;
+  words.forEach((w, k) => {
+    if (starts(w, words[k - 1], cur)) { cur = []; lines.push(cur); }
+    cur.push(w);
+  });
+  const split = (line) => {
+    if (line.length <= 14) return [line];
+    let best = 0, score = -Infinity;
+    for (let k = 4; k <= line.length - 4; k++) {                 // the longest pause; the middle, of equals
+      const g = line[k][0] - line[k - 1][1] - Math.abs(k - line.length / 2) * 1e-4;
+      if (g > score) { score = g; best = k; }
+    }
+    return [...split(line.slice(0, best)), ...split(line.slice(best))];
+  };
+  const out = lines.flatMap(split).map((l) => ({ start: l[0][0], lastEnd: l[l.length - 1][1],
+    words: l.map((w) => ({ t: w[0], text: w[2], conf: w[3] })) }));
+  const doc = [];
+  for (const p of out) {
+    doc.push({ start: p.start, text: p.words.map((w) => w.text).join(' '), words: p.words.length > 1 ? p.words : [] });
+    doc.push({ start: p.lastEnd, text: '', words: [] });                 // the pause after it
+  }
+  for (let i = 0; i < doc.length; i++) doc[i].end = i + 1 < doc.length ? doc[i + 1].start : Math.max(duration || 0, doc[i].start + 1);
+  return doc.filter((d, i) => d.text || (i + 1 < doc.length && doc[i + 1].start - d.start > 0.05));
+}

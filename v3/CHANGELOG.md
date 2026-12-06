@@ -1,5 +1,17 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.11
+- **Interpreted lines start with the right word.** The list cut the interpreted words into a new line every 10
+  words (Whisper's words touch, so there were no pauses to cut at), so lines started mid-sentence and a line's
+  first word ended up at the end of the one before. Lines now start where Whisper writes them: at a capital
+  (other than I, I'm…), after a sentence ends, at a new segment of what it heard, or after a pause of 0.6 s; a
+  line of more than 14 words is split at its longest pause.
+- **A word Whisper starts during a held note moves after the breath.** E.g. "I" was timed from the middle of a
+  held "hurricane"; where a word reaches over a pause and the singing before the pause is mostly the word
+  before's, that word keeps it and this one starts after the pause. This is sorted out on Whisper's own times,
+  before snapping to sung sounds (which could move it back).
+- New interpretations keep Whisper's segments with the words (used for the lines).
+
 ## 3.0.0-alpha.10
 - **Interpreted words have the gaps that are sung.** Whisper gives each word until the next one starts, so its
   words touched even across a breath (185 of 195 in a test song). From the isolated vocals, each word now ends

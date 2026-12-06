@@ -55,3 +55,17 @@ def test_words_get_the_gaps_that_are_sung():
     res = {"raw": words, "onsets": [], "voiced": spans, "source": "vocals"}
     assert heard.timed(res, "whisper", gaps=False)["words"] == words
     assert heard.timed(res, "whisper", gaps=True)["words"] == got
+
+
+def test_a_word_started_during_a_held_note_moves_after_the_pause():
+    from msl import heard
+    # "hurricane" is held from 87.9 s to 90.6 s; "I" comes after a breath at 90.8 s. Whisper starts "I" at
+    # 90.22 (during the held note) and "would" at 90.98: "I" belongs after the breath, "hurricane" keeps its end.
+    spans = [[87.94, 90.59], [90.79, 94.71]]
+    words = [[89.6, 90.22, "hurricane", 0.9], [90.22, 90.98, "I", 0.9], [90.98, 91.28, "would", 0.9]]
+    got = heard.trim_to_voice(words, spans)
+    assert abs(got[0][1] - 90.62) < 0.02 and abs(got[1][0] - 90.76) < 0.02 and got[2][0] == 90.98, got
+    # snapping to sung sounds afterwards doesn't put it back
+    res = {"raw": words, "onsets": [[90.16, 1.0], [90.78, 0.9]], "voiced": spans, "source": "vocals"}
+    w = heard.timed(res, "onsets", gaps=True)["words"]
+    assert w[1][0] >= 90.7 and w[0][1] >= 90.55, w
