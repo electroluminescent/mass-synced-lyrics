@@ -69,3 +69,19 @@ def test_a_word_started_during_a_held_note_moves_after_the_pause():
     res = {"raw": words, "onsets": [[90.16, 1.0], [90.78, 0.9]], "voiced": spans, "source": "vocals"}
     w = heard.timed(res, "onsets", gaps=True)["words"]
     assert w[1][0] >= 90.7 and w[0][1] >= 90.55, w
+
+
+def test_a_line_started_inside_the_held_note_before_it_starts_after_the_breath():
+    from msl import heard
+    # "…price to pay" with "pay" held from 71.08 to 72.28, a breath, then "Like a flower" from 72.71 s. Whisper
+    # moves on to "Like" at 71.46 (inside the held "pay"); "a" (72.98) and "flower" it times well.
+    spans = [[70.61, 70.95], [71.08, 72.28], [72.71, 73.11], [73.2, 74.77]]
+    words = [[70.86, 71.0, "to", 0.9], [71.0, 71.46, "pay", 0.9], [71.46, 72.98, "Like", 0.9],
+             [72.98, 73.36, "a", 0.9], [73.36, 73.78, "flower", 0.9]]
+    got = heard.retime(words, "whisper", [], spans)
+    by = {w[2]: w for w in got}
+    assert by["pay"][1] >= 72.28 and abs(by["Like"][0] - 72.68) < 0.03, got     # the line starts after the breath
+    assert by["a"][0] >= by["Like"][1] - 1e-6 and abs(by["flower"][0] - 73.36) < 0.01
+    # a word in the middle of a line (not capitalised) isn't moved this way
+    mid = [[71.0, 71.46, "pay", 0.9], [71.46, 72.98, "like", 0.9], [72.98, 73.36, "a", 0.9]]
+    assert heard.line_starts_after_breath(mid, spans) == mid

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 
@@ -30,6 +31,7 @@ SAMPLE_RATE = 16000
 MODEL_SIZES_MB = {"tiny": 75, "base": 145, "small": 485, "medium": 1530, "distil-large-v3": 1510,
                   "large-v3-turbo": 1620, "large-v3": 3090}
 TIMINGS = ("whisper", "onsets")
+VOICED_VERSION = 2                  # how voiced() finds the singing; results kept with another are worked out again
 
 
 def available(load: bool = False) -> tuple[bool, str]:
@@ -151,7 +153,7 @@ def snap_to_onsets(words: list, ons: list, before: float = 0.30, after: float = 
 
 def voiced(audio, rate: int = SAMPLE_RATE) -> list[list[float]]:
     """Where the (separated) vocals are singing: [[start, end]] in seconds. Loudness in 10 ms steps (30 ms windows):
-    singing is within 15 dB of the loudest singing around it (±0.75 s), so a breath or a pause shows even with the
+    singing is within 13 dB of the loudest singing around it (±0.75 s), so a breath or a pause shows even with the
     reverb that separation leaves; short dips (consonants) are bridged and blips dropped."""
     import numpy as np
 
@@ -167,7 +169,7 @@ def voiced(audio, rate: int = SAMPLE_RATE) -> list[list[float]]:
         return []
     k = 75
     local = np.lib.stride_tricks.sliding_window_view(np.pad(db, k, mode="edge"), 2 * k + 1).max(axis=1)
-    on = db > np.maximum(local - 15.0, floor + 0.25 * (loud - floor))
+    on = db > np.maximum(local - 13.0, floor + 0.25 * (loud - floor))
     runs, start = [], None
     for i, v in enumerate(on):
         if v and start is None:
@@ -196,6 +198,56 @@ def _pieces(spans: list, starts: list, s: float, e: float) -> list:
         if b > s:
             out.append((max(a, s), min(b, e), a, b))
         i += 1
+    return out
+
+
+_I_WORD = re.compile(r"^I('|’|$)")
+
+
+def starts_line(w: list, prev: list | None) -> bool:
+    """Whisper writes lyrics as lines: a capital (other than I, I'm…), the end of a sentence before it, or a new
+    segment starts one (the same as the list's lines)."""
+    if prev is None:
+        return True
+    if len(w) > 4 and len(prev) > 4 and w[4] != prev[4]:
+        return True
+    if re.search(r"[.?!][\"”’)]*$", str(prev[2])):
+        return True
+    first = str(w[2]).lstrip("\"“‘(¿¡")
+    return bool(first[:1].isupper() and not _I_WORD.match(first))
+
+
+def line_starts_after_breath(words: list, spans: list, keep: float = 0.03, pause: float = 0.1,
+                             reach: float = 0.5) -> list:
+    """The first word of a line, timed by Whisper inside the held last note of the line before (Whisper moves on
+    to the next word too soon when a note is held: "pay……" then "Like" at the breath): when a line starts in the
+    middle of a sung stretch and there's a breath soon after (within the word or `reach` s after it), the line
+    starts after the breath and the word before holds its note up to it. Later words that now overlap move on."""
+    import bisect
+    out = [list(w) for w in words]
+    starts = [a for a, _ in spans]
+    for k in range(1, len(out)):
+        w, prev = out[k], out[k - 1]
+        if not starts_line(w, prev):
+            continue
+        i = bisect.bisect_right(starts, w[0]) - 1
+        if i < 0 or i + 1 >= len(spans):
+            continue
+        a, b = spans[i]
+        if not (a < w[0] - 0.05 and w[0] < b):
+            continue                                 # not in the middle of a sung stretch
+        g1 = spans[i + 1][0]
+        if g1 - b < pause or g1 > w[1] + reach:
+            continue
+        prev[1] = round(max(prev[1], b + keep), 3)
+        w[0] = round(g1 - keep, 3)
+        w[1] = round(max(w[1], w[0] + 0.12), 3)      # its end (where the next word starts) was right
+        for j in range(k + 1, len(out)):             # the words after move on where they now overlap
+            if out[j][0] >= out[j - 1][1]:
+                break
+            d = out[j][1] - out[j][0]
+            out[j][0] = out[j - 1][1]
+            out[j][1] = round(max(out[j][1], out[j][0] + min(d, 0.12)), 3)
     return out
 
 
@@ -264,7 +316,7 @@ def retime(words: list, timing: str, ons: list, spans: list | None) -> list:
     can move them), then the starts snapped to sung sounds, then the edges kept to the singing again."""
     words = [list(w) for w in words]
     if spans:
-        words = trim_to_voice(words, spans)
+        words = trim_to_voice(line_starts_after_breath(words, spans), spans)
     if timing == "onsets":
         words = snap_to_onsets(words, ons)
         if spans:
@@ -276,19 +328,19 @@ def timed(result: dict, timing: str, gaps: bool = True) -> dict:
     """The words heard, timed by the chosen method (from what was kept: no listening again)."""
     raw = result.get("raw") or result.get("words") or []
     words = retime(raw, timing, result.get("onsets") or [], result.get("voiced") if gaps else None)
-    return {**{k: v for k, v in result.items() if k not in ("raw", "onsets", "voiced")}, "words": words,
+    return {**{k: v for k, v in result.items() if k not in ("raw", "onsets", "voiced", "voiced_v")}, "words": words,
             "timing": timing, "gaps": bool(gaps and result.get("voiced"))}
 
 
 def add_voiced(path: str, result: dict) -> dict:
     """Older results from the vocals: work out where they're sung now (once) and keep it with them."""
-    if result.get("voiced") is not None or result.get("source") != "vocals":
+    if result.get("voiced_v") == VOICED_VERSION or result.get("source") != "vocals":
         return result
     from . import vocals
     vp = vocals.cached(path)
     if not vp:
         return result
-    result = {**result, "voiced": voiced(load_audio(vp))}
+    result = {**result, "voiced": voiced(load_audio(vp)), "voiced_v": VOICED_VERSION}
     try:
         with open(_cache_path(path, result.get("model", ""), "vocals"), "w", encoding="utf-8") as fh:
             json.dump(result, fh, ensure_ascii=False)
@@ -447,7 +499,7 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
                 if duration:
                     f = min(1.0, seg.end / duration)
                     prog(listen0 + (1 - listen0) * f, f"Listening {f * 100:.0f}% · {len(words)} words")
-            result = {"raw": words, "onsets": ons, "voiced": spans, "model": model, "device": dev, "source": source,
+            result = {"raw": words, "onsets": ons, "voiced": spans, "voiced_v": VOICED_VERSION, "model": model, "device": dev, "source": source,
                       "language": getattr(info, "language", ""), "seconds": round(time.monotonic() - t0, 1),
                       "made": time.time()}
             with open(_cache_path(path, model, source), "w", encoding="utf-8") as fh:

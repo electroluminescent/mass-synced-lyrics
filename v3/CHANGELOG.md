@@ -1,5 +1,15 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.12
+- **A line's first word no longer lands in the held last note of the line before.** Whisper moves on to the next
+  word too soon when a note is held ("…to pay……" then "Like" timed at 1:11.5, in the middle of the held "pay";
+  the line starts at 1:12.7, after the breath). When a line (a capital, a sentence end or a new segment, as in
+  the list) starts in the middle of a sung stretch with a breath soon after, it now starts after the breath and
+  the word before holds its note up to it. Measured against the word-timed lyrics in "Flower in a Hurricane":
+  words more than 1 s off 7 → 0, within 0.3 s 69 % → 83 %, within 0.15 s 35 % → 47 % (Snap to sung sounds).
+- Breaths are found a little more readily (13 dB below the singing around them, was 15). Results interpreted
+  before are worked out again the next time the song is opened (no listening again).
+
 ## 3.0.0-alpha.11
 - **Interpreted lines start with the right word.** The list cut the interpreted words into a new line every 10
   words (Whisper's words touch, so there were no pauses to cut at), so lines started mid-sentence and a line's
