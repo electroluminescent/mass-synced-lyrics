@@ -8,7 +8,7 @@ export const LANE_COLORS = {
   heard: track(60),                              // words interpreted from the song
   current: track(95),                            // the lyrics in the file now
   folder: [track(145), track(120), track(345), track(25)],    // lyric files beside the song (alternating); no turquoise
-  online: [track(236), track(315)],              // later: online versions
+  online: [track(330), track(285), track(5), track(315), track(350)],   // versions found online (no turquoise or cyan)
   edited: track(262),                            // what will be written
 };
 
@@ -58,11 +58,12 @@ export function buildLanes(open, settings, choice, edited = null) {
   embedded.forEach((c, i) => lanes.push({ key: c.key, cand: c.key, label: embedded.length > 1 ? `Current ${i + 1}` : 'Current', icon: 'disc',
     color: LANE_COLORS.current, status: 'live', bars: barsOf(c.lines), plain: !c.synced,
     note: c.synced ? '' : 'Plain lyrics in the file: no timing', title: c.detail }));
-  let fi = 0;
+  let fi = 0, oi = 0;
   for (const c of cands) {
     if (c.source === 'embedded') continue;
-    const pal = c.source === 'folder' ? LANE_COLORS.folder : LANE_COLORS.online;
-    lanes.push({ key: c.key, cand: c.key, label: c.label, icon: c.source === 'folder' ? 'file' : 'globe', color: pal[fi++ % pal.length], status: 'live',
+    const folder = c.source === 'folder';
+    const color = folder ? LANE_COLORS.folder[fi++ % LANE_COLORS.folder.length] : LANE_COLORS.online[oi++ % LANE_COLORS.online.length];
+    lanes.push({ key: c.key, cand: c.key, label: c.label, icon: folder ? 'file' : 'globe', color, status: 'live',
       bars: barsOf(c.lines), plain: !c.synced, note: c.synced ? '' : 'Plain lyrics: no timing', title: c.detail });
   }
   const chosen = cands.find((c) => c.key === choice);

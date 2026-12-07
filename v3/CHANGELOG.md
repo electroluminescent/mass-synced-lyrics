@@ -1,5 +1,18 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.15
+- **Find synced lyrics** (Edit, top right, beside Interpret): searches LRCLIB and NetEase at once (Settings ▸
+  Online lookup ▸ Services to search), ranks every result by title, artist and length (a result more than 8 s
+  longer or shorter is another recording; remixes, live takes and edits the song isn't are marked down), counts
+  copies of the same lyrics once (LRCLIB holds many), and keeps the best synced ones. **The dropdown on its side
+  sets how many** (1–20; Versions per song). Each version is its own timeline (globe icon), and can be shown in
+  the list or chosen for Edited like any other. What was found is kept per song and shown again when it's opened;
+  searching again replaces it. NetEase's credit lines (作词 : …) are left out. Runs beside interpreting.
+- **Versions are ranked by how well they fit what was heard** (when the song has been interpreted; Rank versions
+  by what was heard): each version's line starts are compared with when their first words were heard, the best
+  fitting first; its timeline is labelled with the service and the share of lines within 0.5 s ("LRCLIB 84%"), and its hover says how many lines
+  were compared and whether it runs early or late.
+
 ## 3.0.0-alpha.14
 Measured over whole songs against their own word-timed lyrics (Flower in a Hurricane, Let It Happen) and the
 line-timed lyrics of five more songs, not tuned to particular words.

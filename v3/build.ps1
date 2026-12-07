@@ -57,10 +57,10 @@ try {
         Step "End-to-end check of the built app"
         $env:MSL_APP_EXE = Join-Path $work "dist\electron\win-unpacked\MassSyncedLyrics3.exe"
         $env:MSL_SHOTS = Join-Path $work "dist\shots"
-        $env:MSL_E2E_HEARD = "1"        # also extract lyrics (tiny model) to check it runs to the end
+        $env:MSL_E2E_HEARD = "1"; $env:MSL_E2E_ONLINE = "1"        # also extract lyrics (tiny model) to check it runs to the end
         & node --test test\e2e.test.js
         $failed = $LASTEXITCODE
-        Remove-Item Env:\MSL_APP_EXE, Env:\MSL_SHOTS, Env:\MSL_E2E_HEARD
+        Remove-Item Env:\MSL_APP_EXE, Env:\MSL_SHOTS, Env:\MSL_E2E_HEARD, Env:\MSL_E2E_ONLINE
         if ($failed) { throw "end-to-end check failed (screenshots: dist\shots)" }
     }
 } finally { Pop-Location }

@@ -312,8 +312,8 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     assert.ok(await page.evaluate(() => document.querySelector('#edit .card-progress').classList.contains('hidden')), 'and went once done');
     // what an action is doing stays within its button's width
     const widths = await page.evaluate(() => [...document.querySelectorAll('#edit .action')].map((a) =>
-      [a.querySelector('button').getBoundingClientRect().width, a.querySelector('.action-note').getBoundingClientRect().width]));
-    assert.equal(widths.length, 2);                                  // Isolate Vocals, Interpret Lyrics from audio
+      [a.querySelector(':scope > button, :scope > .split').getBoundingClientRect().width, a.querySelector('.action-note').getBoundingClientRect().width]));
+    assert.equal(widths.length, 3);                                  // Isolate Vocals, Interpret Lyrics from audio, Find synced lyrics
     for (const [b, n] of widths) assert.ok(n <= b + 0.5, JSON.stringify(widths));
     const headCheck = () => page.evaluate(() => {       // the song's card is never squeezed: buttons and notes show
       const h = document.querySelector('#edit .card.head'), r = h.getBoundingClientRect();
@@ -349,6 +349,18 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     await page.click('#edit .src-ctl button:has-text("Mix")');
     await until(page, () => !window.app.edit.useVocals && !window.app.edit.zm.model.vocals
       && window.app.edit.ov.model.peaks === window.app.edit.peaks, null, 5000, 'back to the mix, and its waveform');
+
+    // ---- Find synced lyrics: how many to keep is set in the dropdown beside the button
+    assert.match(await page.locator('#edit .online-btn').first().innerText(), /Find synced lyrics/);
+    await page.click('#edit .online-count');
+    await page.click('.menu .mi:has-text("3") >> nth=0');
+    await until(page, () => window.app.settings.alt_lyrics === 3, null, 5000, 'Versions per song set to 3');
+    assert.equal((await page.locator('#edit .online-count').innerText()).trim(), '3');
+    if (process.env.MSL_E2E_ONLINE) {                     // (needs the internet: the Windows build check)
+      await page.click('#edit .online-btn >> nth=0');
+      await until(page, () => !window.app.edit.onlineBusy, null, 60000, 'the search finished');
+      assert.match(await page.locator('#edit .action-note').nth(2).innerText(), /found/, 'searched without failing');
+    }
 
     if (process.env.MSL_E2E_HEARD) {
       // ---- Interpret Lyrics from audio: progress shows, and it finishes (the tiny model, from the mix, to keep it quick)

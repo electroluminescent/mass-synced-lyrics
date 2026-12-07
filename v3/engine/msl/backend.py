@@ -27,7 +27,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import __version__, app_dir, decode, formats, heard, sources, vocals
+from . import __version__, app_dir, decode, formats, heard, online, sources, vocals
 from .library import Library, walk
 from .server import Deferred
 from .settings import Store, schema_json
@@ -48,6 +48,7 @@ class Backend:
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tags")
         self._decoder = ThreadPoolExecutor(max_workers=1, thread_name_prefix="decode")
         self._heard_cancel: threading.Event | None = None
+        self._online_cancel: threading.Event | None = None
         self._heard_busy: str | None = None
         self.rpcs = {
             "app.init": self.app_init, "app.quit": self.app_quit, "app.busy": self.app_busy,
@@ -56,7 +57,8 @@ class Backend:
             "library.rows": self.library.rows, "library.remove": self.library_remove,
             "library.clear": self.library_clear,
             "track.open": self.track_open, "audio.copy": self.audio_copy, "edits.save": self.edits_save,
-            "heard.extract": self.heard_extract, "heard.align": self.heard_align, "heard.stop": self.heard_stop, "heard.get": self.heard_get,
+            "heard.extract": self.heard_extract, "heard.align": self.heard_align,
+            "online.find": self.online_find, "online.stop": self.online_stop, "heard.stop": self.heard_stop, "heard.get": self.heard_get,
             "vocals.make": self.vocals_make,
         }
         self._save_timer = None
@@ -232,6 +234,7 @@ class Backend:
         self.library.add(fresh)
         self.save_session()
         cands = sources.local_candidates(fresh.path, fresh.info, opts)
+        cands += online.cached(fresh.path, fresh.info.duration or None)     # found online before
         row = fresh.to_json()
         return {"track": row, "candidates": [c.to_json() for c in cands],
                 "heard": self._heard_state(fresh.path), "edits": self._read_edits(fresh.id),
@@ -318,6 +321,64 @@ class Backend:
             self.event("activity", {"text": ""})
 
         return self._start_job("Interpreting lyrics", id, run, finished)
+
+    # ---------------------------------------------------------------- synced lyrics online
+    def online_find(self, id: str, limit: int | None = None) -> Deferred:  # noqa: A002
+        """Search the services for synced lyrics of the song: the best `limit` (Versions per song) become versions.
+        Runs beside interpreting (its own thread); one search at a time."""
+        d = Deferred()
+        t = self.library.get(id)
+        if t is None:
+            d.reject("That song isn't in the list any more.")
+            return d
+        if self._online_cancel is not None:
+            d.reject("Already looking for synced lyrics.")
+            return d
+        opts = self.opts()
+        limit = int(limit or opts.get("alt_lyrics") or 5)
+        cancel = threading.Event()
+        self._online_cancel = cancel
+        post = self.loop.post
+        last = {"t": 0.0}
+
+        def progress(f, text=None):
+            now = time.monotonic()
+            if now - last["t"] > 0.2 or f >= 1:
+                last["t"] = now
+                post(self.event, "online", {"id": id, "progress": round(f, 3), "text": text})
+
+        def work():
+            try:
+                info = t.info
+                title = info.title or os.path.splitext(os.path.basename(t.path))[0]
+                post(self.log, f"Looking for synced lyrics of {title}" + (f" by {info.artist}" if info.artist else "") + "…")
+                cands = online.find(title, info.artist or info.albumartist, info.album, info.duration,
+                                    services=opts.get("online_sources") or ["lrclib"], limit=limit,
+                                    rpm=int(opts.get("requests_per_minute") or 80), cancel=cancel,
+                                    progress=progress, log=lambda m: post(self.log, m))
+                if opts.get("rank_by_heard", True):
+                    hs = self._heard_state(t.path)
+                    if hs.get("status") == "ready":
+                        cands = online.rank_by_heard(cands, [w for w in hs["words"] if (w[3] if len(w) > 3 else 1) > 0])
+                online.save(t.path, cands)
+                post(self.log, f"Found {len(cands)} synced version{'s' if len(cands) != 1 else ''} of {title}.")
+                post(d.resolve, {"candidates": [c.to_json() for c in cands]})
+            except online.Cancelled:
+                post(d.reject, "Stopped.")
+            except Exception as e:  # noqa: BLE001
+                post(self.log, f"Looking for synced lyrics failed: {type(e).__name__}: {e}")
+                post(d.reject, f"{type(e).__name__}: {e}")
+            finally:
+                self._online_cancel = None
+                post(self.event, "online", {"id": id, "state": "done"})
+
+        threading.Thread(target=work, daemon=True).start()
+        return d
+
+    def online_stop(self) -> bool:
+        if self._online_cancel is not None:
+            self._online_cancel.set()
+        return True
 
     def heard_align(self, id: str) -> Deferred:  # noqa: A002
         """Align the words already heard to the sung letters (no listening again)."""

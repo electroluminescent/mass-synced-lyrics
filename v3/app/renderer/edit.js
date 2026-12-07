@@ -9,6 +9,7 @@ import { icon, setIcon } from './icons.js';
 import { LANE_COLORS, buildLanes, defaultChoice, formatBadge, lineAt, phrases } from './model.js';
 
 const VOCALS_COLOR = 'oklch(69.7% 0.107 297.4)';   // the vocals' waveform colour
+const COUNTS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20];   // how many synced versions to find
 import { CAP, History, apply, docFrom, dragStart, dragWord, handles, insertBarTime, rangeTimes, separateOp, replay, rowLayout, selectionRange, timesOp, toLines, wordAt } from './edits.js';
 import { SongList } from './songlist.js';
 import { Timeline, flash } from './timeline.js';
@@ -77,13 +78,22 @@ export class EditPage {
     // once the vocals are isolated, this takes the place of Isolate Vocals' note: the only Mix / Vocals switch
     this.srcCtl = el('div', { class: 'sl-views src-ctl hidden' }, this.btnMix, this.btnVoc);
     this.useVocals = false;
+    // finding synced lyrics online: the button, with how many versions to keep in a dropdown on its side
+    this.btnFind = setIcon(el('button', { class: 'online-btn', onclick: () => this.findOnline(), disabled: true,
+      hint: () => `Look for synced lyrics online (${(this.s.online_sources || []).map((s) => ({ lrclib: 'LRCLIB', netease: 'NetEase' })[s] || s).join(', ')}): ` +
+        'the best matches for this song become versions, each with its own timeline.' }), 'globe', 'Find synced lyrics');
+    this.btnCount = el('button', { class: 'online-btn online-count', onclick: (e) => this.countMenu(e),
+      hint: 'How many versions to keep (Versions per song)' });
+    this.markCount();
+    this.onlineNote = el('span', { class: 'caption action-note' });
     const transport = el('div', { class: 'row transport' }, this.btnPlay,
       el('button', { class: 'icon', onclick: () => this.toLastStop(), hint: 'Back to where playback last stopped (Backspace)' }, icon('lastStop')),
       this.time, el('span', { class: 'muted vol-icon' }, icon('volume')), this.vol, this.volLbl, this.audioNote,
       // the song's actions side by side, each with what it's doing underneath
       el('div', { class: 'actions' },
         el('div', { class: 'action' }, this.btnIso, this.vocalsNote, this.srcCtl),
-        el('div', { class: 'action' }, this.btnHeard, this.heardNote)));
+        el('div', { class: 'action' }, this.btnHeard, this.heardNote),
+        el('div', { class: 'action' }, el('div', { class: 'split' }, this.btnFind, this.btnCount), this.onlineNote)));
     hint(this.btnPlay, () => (this.s.space_replays
       ? 'Play / pause (Ctrl+Space) · Space: play again from where playback last started'
       : 'Play / pause (Space) · Ctrl+Space: play again from where playback last started'));
@@ -154,6 +164,7 @@ export class EditPage {
   settingsChanged(changed) {
     if ('view_seconds' in changed) { this.zm.span = changed.view_seconds; this.renderLyrics(); this.updateHiPeaks(); }
     if ('show_heard' in changed || 'src_embedded' in changed || 'heard_min_confidence' in changed) this.relane();
+    if ('alt_lyrics' in changed) this.markCount();
     if ('heard_timing' in changed || 'heard_gaps' in changed || 'heard_source' in changed || 'heard_model' in changed) this.refreshHeard();
     if ('playback_volume' in changed && document.activeElement !== this.vol) {
       this.vol.value = changed.playback_volume; this.volLbl.textContent = changed.playback_volume + '%'; this.audio.setVolume(changed.playback_volume);
@@ -205,6 +216,9 @@ export class EditPage {
     this.relane();
     this.heardNote.textContent = open.heard && open.heard.status === 'ready' ? `${open.heard.words.length} words` : '';
     this.vocalsNote.textContent = '';
+    const nOnline = open.candidates.filter((c) => !['embedded', 'folder'].includes(c.source)).length;
+    this.onlineNote.textContent = nOnline ? `${nOnline} found before` : '';
+    this.btnFind.disabled = false;
     this.markSource();
     this.updateHeardButton();
     this.alignIfNeeded();
@@ -320,6 +334,55 @@ export class EditPage {
       this.job('vocals', null);
       this.markSource();
     }
+  }
+
+  markCount() {
+    this.btnCount.replaceChildren(el('span', { text: String(this.s.alt_lyrics ?? 5) }), icon('chevron', 12, 'dd'));
+  }
+
+  countMenu(e) {
+    const r = this.btnCount.getBoundingClientRect();
+    const cur = this.s.alt_lyrics ?? 5;
+    menu([{ label: 'Versions to keep', disabled: true },
+      ...COUNTS.map((n) => ({ label: String(n), checked: n === cur, action: () => this.app.setSetting('alt_lyrics', n) }))],
+    r.left, r.bottom + 2);
+    e.stopPropagation();
+  }
+
+  /** Look for synced lyrics online: the best matches replace the versions found online before. */
+  async findOnline() {
+    if (!this.open) return;
+    if (this.onlineBusy) { window.api.call('online.stop'); return; }
+    const id = this.open.track.id;
+    this.onlineBusy = id;
+    setIcon(this.btnFind, 'stop', 'Stop looking');
+    this.onlineNote.textContent = 'Searching';
+    this.job('online', 0, LANE_COLORS.online[0]);
+    try {
+      const res = await window.api.call('online.find', { id, limit: this.s.alt_lyrics ?? 5 });
+      if (!this.open || this.open.track.id !== id) return;
+      const keep = this.open.candidates.filter((c) => ['embedded', 'folder'].includes(c.source));
+      this.open.candidates = [...keep, ...res.candidates];
+      if (!this.open.candidates.some((c) => c.key === this.choice)) {
+        this.choice = defaultChoice(this.open.candidates);
+        this.rebuildDoc();
+      }
+      this.onlineNote.textContent = res.candidates.length ? `${res.candidates.length} found` : 'None found';
+      this.relane();
+    } catch (e) {
+      if (this.open && this.open.track.id === id) this.onlineNote.textContent = e.message === 'Stopped.' ? 'Stopped' : 'Failed (Activity)';
+      if (e.message !== 'Stopped.') this.app.error('Couldn\'t look for synced lyrics: ' + (e.message || e));
+    } finally {
+      this.onlineBusy = null;
+      this.job('online', null);
+      setIcon(this.btnFind, 'globe', 'Find synced lyrics');
+    }
+  }
+
+  onlineEvent(d) {
+    if (!this.open || d.id !== this.open.track.id || !this.onlineBusy) return;
+    if (d.progress !== undefined) this.job('online', d.progress, LANE_COLORS.online[0]);
+    if (d.text) this.onlineNote.textContent = d.text;
   }
 
   vocalsEvent(d) {

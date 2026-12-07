@@ -19,8 +19,8 @@ SOURCES = (
     # key, label, status — shown in the window; online ones follow the "Services to search" setting
     ("embedded", "In the file", "live"),
     ("folder", "Same folder", "live"),
-    ("lrclib", "LRCLIB", "planned"),
-    ("netease", "NetEase", "planned"),
+    ("lrclib", "LRCLIB", "live"),
+    ("netease", "NetEase", "live"),
     ("simpmusic", "SimpMusic", "planned"),
     ("genius", "Genius", "planned"),
 )

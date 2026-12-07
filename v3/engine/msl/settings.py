@@ -106,11 +106,13 @@ SCHEMA: tuple[Setting, ...] = (
     Setting("online_sources", "online", "Services to search",
             "Each one is searched at the same time and every result is offered as a version, best match first. "
             "LRCLIB has the most synced lyrics; NetEase has many Asian songs and word timing; Genius has "
-            "unsynced lyrics only.", "multi", ["lrclib"],
+            "unsynced lyrics only. Find synced lyrics (Edit) uses LRCLIB and NetEase; SimpMusic and Genius aren't "
+            "connected yet.", "multi", ["lrclib", "netease"], LIVE,
             choices=(("lrclib", "LRCLIB"), ("netease", "NetEase"), ("simpmusic", "SimpMusic"), ("genius", "Genius"))),
     Setting("alt_lyrics", "online", "Versions per song",
-            "How many versions to keep for each song, across all services. Each is a timeline in Edit.", "int", 5,
-            min=0, max=20, step=1),
+            "How many synced versions Find synced lyrics keeps for a song, across all services, best match first. "
+            "Each is a timeline in Edit. Also set beside the button.", "int", 5, LIVE,
+            min=1, max=20, step=1),
     Setting("skip_synced_online", "online", "Skip songs that already have synced lyrics",
             "Don't look online for songs with synced lyrics in the file or beside it.", "bool", True),
     Setting("use_acoustid", "online", "Identify untagged songs (AcoustID)",
@@ -121,7 +123,7 @@ SCHEMA: tuple[Setting, ...] = (
     Setting("fpcalc_path", "online", "fpcalc", "Where fpcalc (Chromaprint) is, if it isn't found by itself.",
             "path", ""),
     Setting("requests_per_minute", "online", "Requests per minute",
-            "Upper limit on requests to each service, to stay polite.", "int", 80, min=10, max=300, step=10),
+            "Upper limit on requests to each service, to stay polite.", "int", 80, LIVE, min=10, max=300, step=10),
     Setting("workers", "online", "Songs at the same time", "How many songs are looked up at once.", "int", 6,
             min=1, max=16, step=1),
     Setting("retry_misses", "online", "Look again for songs not found before",
@@ -198,7 +200,8 @@ SCHEMA: tuple[Setting, ...] = (
             "Keep the GPU worker ready between songs (uses GPU memory).", "bool", True),
     Setting("rank_by_heard", "align", "Rank versions by what was heard",
             "Order the versions of a song's lyrics by how many of their words were heard being sung, and how "
-            "close each line is to when it was heard.", "bool", True),
+            "close each line is to when it was heard. Connected for versions found online (Find synced lyrics): "
+            "the best fitting first, and each says how well it fits.", "bool", True, LIVE),
 
     # ---------------------------------------------------------------- edit & playback
     Setting("show_heard", "edit", "Show the Interpreted timeline",
