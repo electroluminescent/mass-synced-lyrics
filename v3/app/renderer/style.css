@@ -220,7 +220,7 @@ main { flex: 1 1 auto; min-height: 0; display: flex; }
 #edit .tl { flex: none; padding: 8px; display: flex; flex-direction: column; gap: 8px; background: oklch(23.9% 0.010 268.3); border-color: oklch(30.5% 0.013 267.1); }
 .timeline { display: flex; }
 .timeline canvas { display: block; background: oklch(23.9% 0.010 268.3); }
-.timeline canvas.lbl { flex: none; width: 128px; cursor: pointer; }
+.timeline canvas.lbl { flex: none; width: 144px; cursor: pointer; }
 .timeline canvas.main { flex: 1 1 0; min-width: 0; width: 100%; }
 .timeline.zoom canvas.main { cursor: grab; }
 .grow-card { flex: 1 1 auto; min-height: 230px; display: flex; }
@@ -337,6 +337,14 @@ button.vocals-btn:hover:not(:disabled) { background: oklch(82% 0.11 300); }
 .transport .split > .online-count { flex: none; width: 46px; padding: 0 6px; gap: 2px; justify-content: center; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid oklch(62% 0.12 330); }
 button.online-btn { background: oklch(78% 0.12 330); border-color: oklch(70% 0.12 330); color: oklch(18% 0.05 330); font-weight: 600; }
 button.online-btn:hover:not(:disabled) { background: oklch(82% 0.11 330); }
+button.match-btn { background: oklch(78% 0.12 5); border-color: oklch(70% 0.12 5); color: oklch(18% 0.05 5); font-weight: 600; }
+button.match-btn:hover:not(:disabled) { background: oklch(82% 0.11 5); }
+.transport .split > .m-pick { flex: 1 1 auto; min-width: 0; justify-content: center; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.transport .split > .m-sync { flex: none; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid oklch(62% 0.12 5); padding: 0 10px; }
+.transport .action.match { width: 300px; }
+.m-text { display: flex; flex-direction: column; align-items: center; line-height: 1.1; min-width: 0; }
+.m-main { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-sub { font-size: 9.5px; font-weight: 500; opacity: .75; }
 
 /* each action button has one width; what it's doing fits underneath, within it */
 /* the song's card: a progress bar along its bottom, inside its rounded corners */

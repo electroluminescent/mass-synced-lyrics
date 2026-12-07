@@ -6,7 +6,7 @@
 import { AudioPlayer, bufferPeaks } from './audio.js';
 import { confirmBox, debounce, el, fmtClock, fmtTs, hint, menu } from './ui.js';
 import { icon, setIcon } from './icons.js';
-import { LANE_COLORS, buildLanes, defaultChoice, formatBadge, lineAt, phrases } from './model.js';
+import { LANE_COLORS, bestMatch, buildLanes, defaultChoice, formatBadge, isFound, lineAt, phrases } from './model.js';
 
 const VOCALS_COLOR = 'oklch(69.7% 0.107 297.4)';   // the vocals' waveform colour
 const COUNTS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20];   // how many synced versions to find
@@ -86,6 +86,17 @@ export class EditPage {
       hint: 'How many versions to keep (Versions per song)' });
     this.markCount();
     this.onlineNote = el('span', { class: 'caption action-note' });
+    // which found version to use: Select Best Match (or a found timeline's name), and word-syncing it
+    this.matchMain = el('span', { class: 'm-main' });
+    this.matchSub = el('span', { class: 'm-sub hidden', text: 'Select Best Match' });
+    this.btnMatch = el('button', { class: 'match-btn m-pick', onclick: () => this.selectBest(), disabled: true,
+      hint: () => 'Use the found version that fits what was heard best (Edited starts from it). Or click a found ' +
+        'timeline\'s name to use that one.' }, el('span', { class: 'm-text' }, this.matchMain, this.matchSub));
+    this.btnSync = setIcon(el('button', { class: 'match-btn m-sync', onclick: () => this.syncWords(), disabled: true,
+      hint: () => (this.heardReady() ? '' : 'Interpret Lyrics from audio first. ') + 'Word-sync: the chosen found version\'s words and ' +
+        'lines, each word timed from the song (the words heard, and where its letters are sung). With none chosen, the ' +
+        'best match is chosen first.' }), 'clock', 'Word-sync');
+    this.matchNote = el('span', { class: 'caption action-note' });
     const transport = el('div', { class: 'row transport' }, this.btnPlay,
       el('button', { class: 'icon', onclick: () => this.toLastStop(), hint: 'Back to where playback last stopped (Backspace)' }, icon('lastStop')),
       this.time, el('span', { class: 'muted vol-icon' }, icon('volume')), this.vol, this.volLbl, this.audioNote,
@@ -93,7 +104,8 @@ export class EditPage {
       el('div', { class: 'actions' },
         el('div', { class: 'action' }, this.btnIso, this.vocalsNote, this.srcCtl),
         el('div', { class: 'action' }, this.btnHeard, this.heardNote),
-        el('div', { class: 'action' }, el('div', { class: 'split' }, this.btnFind, this.btnCount), this.onlineNote)));
+        el('div', { class: 'action' }, el('div', { class: 'split' }, this.btnFind, this.btnCount), this.onlineNote),
+        el('div', { class: 'action match' }, el('div', { class: 'split' }, this.btnMatch, this.btnSync), this.matchNote)));
     hint(this.btnPlay, () => (this.s.space_replays
       ? 'Play / pause (Ctrl+Space) · Space: play again from where playback last started'
       : 'Play / pause (Space) · Ctrl+Space: play again from where playback last started'));
@@ -355,6 +367,7 @@ export class EditPage {
     if (this.onlineBusy) { window.api.call('online.stop'); return; }
     const id = this.open.track.id;
     this.onlineBusy = id;
+    this.markMatch();
     setIcon(this.btnFind, 'stop', 'Stop looking');
     this.onlineNote.textContent = 'Searching';
     this.job('online', 0, LANE_COLORS.online[0]);
@@ -376,11 +389,18 @@ export class EditPage {
       this.onlineBusy = null;
       this.job('online', null);
       setIcon(this.btnFind, 'globe', 'Find synced lyrics');
+      this.markMatch();
     }
   }
 
   onlineEvent(d) {
-    if (!this.open || d.id !== this.open.track.id || !this.onlineBusy) return;
+    if (!this.open || d.id !== this.open.track.id) return;
+    if (this.matchBusy) {                                  // word-syncing
+      if (d.progress !== undefined) this.job('wordsync', d.progress, LANE_COLORS.online[0]);
+      if (d.text) this.matchNote.textContent = d.text;
+      return;
+    }
+    if (!this.onlineBusy) return;
     if (d.progress !== undefined) this.job('online', d.progress, LANE_COLORS.online[0]);
     if (d.text) this.onlineNote.textContent = d.text;
   }
@@ -438,6 +458,7 @@ export class EditPage {
     this.btnUndo.disabled = !this.hist.canUndo(this.choice || '');
     this.btnRedo.disabled = !this.hist.canRedo(this.choice || '');
     this.btnReset.disabled = this.btnUndo.disabled;
+    this.markMatch();
   }
 
   /** Timelines and the list after the document changed (rowOnly: just that row of the list, during drags). */
@@ -457,8 +478,83 @@ export class EditPage {
     this.saveEdits();
   }
 
-  /** A timeline's name clicked: show it in the list (Edited to edit it; the others to look at). */
-  chooseLane(l) { this.setView(l.key); }
+  /** A timeline's name clicked: a found version is used (Edited starts from it, like Select Best Match); the others
+   *  are shown in the list (Edited to edit it; the others to look at). */
+  chooseLane(l) {
+    if (l.group === 'found' && l.cand) { this.useFound(l.cand); return; }
+    this.setView(l.key);
+  }
+
+  heardReady() { const h = this.open && this.open.heard; return !!(h && h.status === 'ready' && h.words && h.words.length); }
+
+  /** The combo button: the found version in use (source and fit, with "Select Best Match" under it), or the ask. */
+  markMatch() {
+    if (!this.btnMatch) return;
+    const cands = this.open ? this.open.candidates : [];
+    const found = cands.filter(isFound);
+    const c = cands.find((x) => x.key === this.choice);
+    const used = isFound(c) ? (c.source === 'wordsync' ? cands.find((x) => x.key === c.base) || c : c) : null;
+    if (used) {
+      const pct = used.fit !== null && used.fit !== undefined ? ` ${Math.round(used.fit * 100)}%` : '';
+      const name = pct ? used.label.replace(/\s+\d+%$/, '') : used.label;
+      this.matchMain.textContent = name + pct;
+    } else this.matchMain.textContent = 'Select Best Match';
+    if (!this.matchBusy) {                       // the right side says whether the version in use is word-synced
+      const synced = !!(c && c.source === 'wordsync');
+      setIcon(this.btnSync, synced ? 'check' : 'clock', synced ? 'Word-synced' : 'Word-sync');
+    }
+    this.matchSub.classList.toggle('hidden', !used);
+    this.btnMatch.classList.toggle('two', !!used);
+    this.btnMatch.disabled = !this.open || !found.length || !!this.matchBusy;
+    if (!this.matchBusy) this.btnSync.disabled = !this.open || !this.heardReady() || !!this.onlineBusy;
+  }
+
+  useFound(key) {
+    this.choose(key);
+    this.setView('edited');
+    this.markMatch();
+  }
+
+  selectBest() {
+    const best = this.open && bestMatch(this.open.candidates);
+    if (best) this.useFound(best.key);
+    return best;
+  }
+
+  /** The chosen found version (else the best match; else looked for first), timed word by word from the song. */
+  async syncWords() {
+    if (!this.open) return;
+    if (this.matchBusy) { window.api.call('online.stop'); return; }
+    const id = this.open.track.id;
+    let c = this.chosen();
+    if (!isFound(c)) {
+      if (!bestMatch(this.open.candidates)) await this.findOnline();
+      if (!this.open || this.open.track.id !== id) return;
+      c = this.selectBest();
+      if (!c) { this.matchNote.textContent = 'Nothing found to word-sync'; return; }
+    }
+    const base = c.source === 'wordsync' ? c.base : c.key;
+    this.matchBusy = id;
+    setIcon(this.btnSync, 'stop', 'Stop');
+    this.btnSync.disabled = false;
+    this.matchNote.textContent = 'Word-syncing';
+    this.job('wordsync', 0, LANE_COLORS.online[0]);
+    try {
+      const res = await window.api.call('online.wordsync', { id, key: base });
+      if (!this.open || this.open.track.id !== id) return;
+      this.open.candidates = [...this.open.candidates.filter((x) => x.source !== 'wordsync'), res.candidate];
+      this.matchNote.textContent = '';
+      this.choice = null;                                   // the new version is a different one, even if it was chosen
+      this.useFound(res.candidate.key);
+    } catch (e) {
+      if (this.open && this.open.track.id === id) this.matchNote.textContent = e.message === 'Stopped.' ? 'Stopped' : 'Failed (Activity)';
+      if (e.message !== 'Stopped.') this.app.error('Couldn\'t word-sync: ' + (e.message || e));
+    } finally {
+      this.matchBusy = null;
+      this.job('wordsync', null);
+      this.markMatch();
+    }
+  }
 
   setView(key) {
     if (!this.lanes.some((l) => l.key === key)) key = 'edited';

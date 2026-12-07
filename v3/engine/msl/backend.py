@@ -22,12 +22,13 @@ Events: log {lines}, ingest {state, found, read, added, first}, rows {add: [row]
 from __future__ import annotations
 
 import json
+import re
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import __version__, app_dir, decode, formats, heard, online, sources, vocals
+from . import __version__, app_dir, decode, formats, heard, online, sources, vocals, wordsync
 from .library import Library, walk
 from .server import Deferred
 from .settings import Store, schema_json
@@ -58,7 +59,7 @@ class Backend:
             "library.clear": self.library_clear,
             "track.open": self.track_open, "audio.copy": self.audio_copy, "edits.save": self.edits_save,
             "heard.extract": self.heard_extract, "heard.align": self.heard_align,
-            "online.find": self.online_find, "online.stop": self.online_stop, "heard.stop": self.heard_stop, "heard.get": self.heard_get,
+            "online.find": self.online_find, "online.stop": self.online_stop, "online.wordsync": self.online_wordsync, "heard.stop": self.heard_stop, "heard.get": self.heard_get,
             "vocals.make": self.vocals_make,
         }
         self._save_timer = None
@@ -360,7 +361,7 @@ class Backend:
                     hs = self._heard_state(t.path)
                     if hs.get("status") == "ready":
                         cands = online.rank_by_heard(cands, [w for w in hs["words"] if (w[3] if len(w) > 3 else 1) > 0])
-                online.save(t.path, cands)
+                online.save(t.path, online.keep_word_synced(t.path, cands))
                 post(self.log, f"Found {len(cands)} synced version{'s' if len(cands) != 1 else ''} of {title}.")
                 post(d.resolve, {"candidates": [c.to_json() for c in cands]})
             except online.Cancelled:
@@ -368,6 +369,66 @@ class Backend:
             except Exception as e:  # noqa: BLE001
                 post(self.log, f"Looking for synced lyrics failed: {type(e).__name__}: {e}")
                 post(d.reject, f"{type(e).__name__}: {e}")
+            finally:
+                self._online_cancel = None
+                post(self.event, "online", {"id": id, "state": "done"})
+
+        threading.Thread(target=work, daemon=True).start()
+        return d
+
+    def online_wordsync(self, id: str, key: str) -> Deferred:  # noqa: A002
+        """A found version's words and lines, timed word by word from the song (what was heard and its letters)."""
+        d = Deferred()
+        t = self.library.get(id)
+        if t is None:
+            d.reject("That song isn't in the list any more.")
+            return d
+        if self._online_cancel is not None:
+            d.reject("Busy with synced lyrics already.")
+            return d
+        cancel = threading.Event()
+        self._online_cancel = cancel
+        post = self.loop.post
+        last = {"t": 0.0}
+
+        def progress(f, text=None):
+            now = time.monotonic()
+            if now - last["t"] > 0.2 or f >= 1:
+                last["t"] = now
+                post(self.event, "online", {"id": id, "progress": round(f, 3), "text": text})
+
+        def work():
+            try:
+                src = next((c for c in online.cached(t.path, t.info.duration or None) if c.key == key), None)
+                if src is None or not src.lyrics.synced:
+                    raise RuntimeError("That version isn't there any more: look for synced lyrics again.")
+                got = heard.cached(t.path, self.store.get("heard_model"), self.store.get("heard_source")) or heard.cached(t.path)
+                if not got:
+                    raise RuntimeError("Interpret the lyrics from the audio first.")
+                if heard.can_align(got) and got.get("aligned_v") != heard.ALIGNED_VERSION:
+                    got = heard.align_result(t.path, got, cancel=cancel, progress=lambda f, x=None: progress(0.5 * f, x))
+                lp, vocab = heard.letter_probs(t.path, got, cancel=cancel,
+                                               progress=lambda f, x=None: progress(0.5 + 0.4 * f, x))
+                words = heard.timed(got, "align", True)["words"]
+                progress(0.92, "Placing words")
+                ly, st = wordsync.word_sync(src.lyrics, words, lp, vocab, got.get("voiced"), t.info.duration or None)
+                pct = f" {round(src.fit * 100)}%" if src.fit is not None else ""
+                base_name = re.sub(r"\s+\d+%$", "", src.label)
+                cand = sources.Candidate(
+                    "wordsync:" + src.key, "wordsync", "Word-synced", ly, base=src.key, fit=src.fit,
+                    detail=f"{base_name}{pct}'s words and lines, timed word by word from the song: "
+                           f"{st['twins']} of {st['words']} words matched to words heard, {st['letters']} placed by "
+                           f"their sung letters")
+                online.put_word_synced(t.path, cand)
+                post(self.log, f"Word-synced {base_name}{pct}: {st['words']} words ({st['twins']} matched to words "
+                               f"heard, {st['letters']} placed by their sung letters).")
+                progress(1.0, "Word-synced")
+                post(d.resolve, {"candidate": cand.to_json()})
+            except (online.Cancelled, heard.Cancelled):
+                post(d.reject, "Stopped.")
+            except Exception as e:  # noqa: BLE001
+                post(self.log, f"Word-syncing failed: {type(e).__name__}: {e}")
+                post(d.reject, f"{e}")
             finally:
                 self._online_cancel = None
                 post(self.event, "online", {"id": id, "state": "done"})

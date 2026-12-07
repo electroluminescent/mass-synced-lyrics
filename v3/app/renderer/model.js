@@ -27,6 +27,15 @@ export function barsOf(lines) {
 
 /** The version shown in Edited before you choose: the first synced lyric file beside the song, else the
  *  synced lyrics in the file, else the first version there is. */
+/** Found online (and word-synced from one): they're chosen with Select Best Match or by their names. */
+export const isFound = (c) => !!c && !['embedded', 'folder'].includes(c.source);
+
+/** The found version that fits what was heard best (else the first found). */
+export function bestMatch(cands) {
+  const found = (cands || []).filter((c) => isFound(c) && c.source !== 'wordsync' && c.synced);
+  return found.reduce((best, c) => (best === null || (c.fit ?? -1) > (best.fit ?? -1) ? c : best), null);
+}
+
 export function defaultChoice(cands) {
   const c = cands || [];
   const pick = c.find((x) => x.source === 'folder' && x.synced) || c.find((x) => x.synced) || c[0];
@@ -63,7 +72,8 @@ export function buildLanes(open, settings, choice, edited = null) {
     if (c.source === 'embedded') continue;
     const folder = c.source === 'folder';
     const color = folder ? LANE_COLORS.folder[fi++ % LANE_COLORS.folder.length] : LANE_COLORS.online[oi++ % LANE_COLORS.online.length];
-    lanes.push({ key: c.key, cand: c.key, label: c.label, icon: folder ? 'file' : 'globe', color, status: 'live',
+    lanes.push({ key: c.key, cand: c.key, label: c.label, icon: folder ? 'file' : c.source === 'wordsync' ? 'clock' : 'globe', color, status: 'live',
+      group: folder ? '' : 'found', selected: c.key === choice,
       bars: barsOf(c.lines), plain: !c.synced, note: c.synced ? '' : 'Plain lyrics: no timing', title: c.detail });
   }
   const chosen = cands.find((c) => c.key === choice);

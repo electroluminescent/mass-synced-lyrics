@@ -402,6 +402,40 @@ def timed(result: dict, timing: str, gaps: bool = True) -> dict:
             "chosen_timing": timing, "align_needed": need, "gaps": bool(gaps and result.get("voiced"))}
 
 
+def _letters_path(path: str, result: dict) -> str:
+    return _cache_path(path, result.get("model", ""), result.get("source", "vocals"))[:-5] + "-letters.npy"
+
+
+def letter_probs(path: str, result: dict, *, progress=None, cancel=None):
+    """The aligner's letter log-probabilities for the song (kept beside the result; worked out if missing) and its
+    vocabulary: (array (frames, 32), {letter: id})."""
+    import numpy as np
+
+    from . import align, vocals
+    prog = progress or (lambda _f, _t=None: None)
+    folder = align.model_dir(cancel=cancel, progress=lambda f, t: prog(0.1 * f, t))
+    _, vocab = align._session(folder)
+    p = _letters_path(path, result)
+    try:
+        return np.load(p).astype("float32"), vocab
+    except (OSError, ValueError):
+        pass
+    src = vocals.cached(path) if result.get("source") == "vocals" else path
+    if not src:
+        raise RuntimeError("Isolate the vocals first.")
+    prog(0.1, "Reading audio")
+    try:
+        lp = align.emissions(load_audio(src), folder, cancel=cancel,
+                             progress=lambda f: prog(0.1 + 0.9 * f, f"Letters {f * 100:.0f}%"))
+    except align.Cancelled:
+        raise Cancelled()
+    try:
+        np.save(p, lp.astype("float16"))
+    except OSError:
+        pass
+    return lp, vocab
+
+
 ALIGNED_VERSION = 2          # 2: the full-precision aligner
 
 
@@ -426,6 +460,11 @@ def align_result(path: str, result: dict, *, progress=None, note=None, cancel=No
     except align.Cancelled:
         raise Cancelled()
     _, vocab = align._session(folder)
+    try:
+        import numpy as np
+        np.save(_letters_path(path, result), lp.astype("float16"))      # kept: word-syncing found lyrics uses them
+    except OSError:
+        pass
     spans = result.get("voiced") if result.get("voiced_v") == VOICED_VERSION else None
     if result.get("source") == "vocals" and spans is None:
         spans = voiced(audio)

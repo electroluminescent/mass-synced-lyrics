@@ -34,10 +34,12 @@ class Candidate:
     lyrics: lyr.Lyrics
     path: str = ""       # the file it came from (folder)
     detail: str = ""     # one line shown on hover
+    fit: float | None = None    # found online: the share of its lines within 0.5 s of what was heard
+    base: str = ""       # word-synced: the version it was made from
 
     def to_json(self) -> dict:
         return {"key": self.key, "source": self.source, "label": self.label, "path": self.path,
-                "detail": self.detail, **self.lyrics.to_json()}
+                "detail": self.detail, "fit": self.fit, "base": self.base, **self.lyrics.to_json()}
 
 
 def _norm(s: str) -> str:

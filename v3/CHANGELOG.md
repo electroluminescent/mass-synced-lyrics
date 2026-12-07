@@ -1,5 +1,24 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.16
+- **Select Best Match | Word-sync** (top right, beside Find synced lyrics).
+  - **Select Best Match** uses the found version that fits what was heard best (Edited starts from it). Clicking
+    a found timeline's name uses that one instead. Either way the button then shows the version in use, e.g.
+    "LRCLIB 96%", with "Select Best Match" under it.
+  - **Word-sync** (once the song is interpreted) makes word-synced lyrics from the version in use (choosing the
+    best match first if none is, and looking for synced lyrics first if none were found): its words and lines,
+    each word timed from the song. A word gets the time of its twin among the words heard (matched by text, in
+    order, only near its own line); every word is then aligned to where its letters are sung, within 0.6 s of
+    that; the rest are placed between their neighbours. A line without words heard is moved by as much as the
+    lines around it, and a line before an instrumental no longer stretches across it. The result is a new
+    timeline, "Word-synced" (clock icon, one per song, kept), chosen for Edited, and saved as enhanced LRC.
+  - Measured against the songs' own word-timed lyrics: Flower in a Hurricane, from any of its six found versions,
+    172–194 of its 194 words placed (interpreting alone: 168), 72–75 % within 0.15 s, 91–95 % within 0.3 s; Let It
+    Happen, from its best match (LRCLIB 96%), all 198 words (137), 54 % within 0.15 s, 78 % within 0.3 s. Where the vocals were hard to separate (Let It Happen's last minute) it's least exact.
+- **The found timelines are grouped**: a bracket down their names, "Found" written along it. The names' column is
+  a little wider so "LRCLIB 96%" fits.
+- The letters the aligner hears are kept with each interpreted song, so word-syncing doesn't listen again.
+
 ## 3.0.0-alpha.15
 - **Find synced lyrics** (Edit, top right, beside Interpret): searches LRCLIB and NetEase at once (Settings ▸
   Online lookup ▸ Services to search), ranks every result by title, artist and length (a result more than 8 s

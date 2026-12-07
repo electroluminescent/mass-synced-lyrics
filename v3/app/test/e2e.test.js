@@ -313,7 +313,7 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     // what an action is doing stays within its button's width
     const widths = await page.evaluate(() => [...document.querySelectorAll('#edit .action')].map((a) =>
       [a.querySelector(':scope > button, :scope > .split').getBoundingClientRect().width, a.querySelector('.action-note').getBoundingClientRect().width]));
-    assert.equal(widths.length, 3);                                  // Isolate Vocals, Interpret Lyrics from audio, Find synced lyrics
+    assert.equal(widths.length, 4);                       // Isolate Vocals, Interpret, Find synced lyrics, Select Best Match | Word-sync
     for (const [b, n] of widths) assert.ok(n <= b + 0.5, JSON.stringify(widths));
     const headCheck = () => page.evaluate(() => {       // the song's card is never squeezed: buttons and notes show
       const h = document.querySelector('#edit .card.head'), r = h.getBoundingClientRect();
@@ -356,6 +356,27 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     await page.click('.menu .mi:has-text("3") >> nth=0');
     await until(page, () => window.app.settings.alt_lyrics === 3, null, 5000, 'Versions per song set to 3');
     assert.equal((await page.locator('#edit .online-count').innerText()).trim(), '3');
+    // ---- found versions: grouped under Found; Select Best Match uses the best fitting; a name click uses that one
+    assert.ok(await page.locator('#edit .m-pick').isDisabled(), 'nothing found yet: nothing to select');
+    const found = await page.evaluate(() => {
+      const e = window.app.edit, c0 = e.open.candidates.find((c) => c.synced);
+      const mk = (key, label, fit) => ({ ...c0, key, source: 'lrclib', label, fit, detail: '', base: '' });
+      e.open.candidates.push(mk('lrclib:1', 'LRCLIB 40%', 0.4), mk('lrclib:2', 'LRCLIB 90%', 0.9), mk('netease:3', 'NetEase 70%', 0.7));
+      e.relane();
+      return e.lanes.filter((l) => l.group === 'found').map((l) => l.label);
+    });
+    assert.deepEqual(found, ['LRCLIB 40%', 'LRCLIB 90%', 'NetEase 70%']);
+    await page.click('#edit .m-pick');
+    await until(page, () => window.app.edit.choice === 'lrclib:2', null, 5000, 'the best match used');
+    assert.equal((await page.locator('#edit .m-pick .m-main').innerText()).trim(), 'LRCLIB 90%');
+    assert.ok(await page.locator('#edit .m-pick .m-sub').isVisible(), '“Select Best Match” under it');
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '2d-found.png') });
+    await page.evaluate(() => { const e = window.app.edit; e.chooseLane(e.lanes.find((l) => l.key === 'netease:3')); });
+    assert.equal(await page.evaluate(() => window.app.edit.choice), 'netease:3');
+    assert.equal((await page.locator('#edit .m-pick .m-main').innerText()).trim(), 'NetEase 70%');
+    assert.ok(await page.locator('#edit .m-sync').isDisabled(), 'Word-sync waits for the song to be interpreted');
+    await page.evaluate(() => { const e = window.app.edit; e.open.candidates = e.open.candidates.filter((c) => !['lrclib', 'netease'].includes(c.source)); e.choose(e.open.candidates[0].key); e.relane(); });
+
     if (process.env.MSL_E2E_ONLINE) {                     // (needs the internet: the Windows build check)
       await page.click('#edit .online-btn >> nth=0');
       await until(page, () => !window.app.edit.onlineBusy, null, 60000, 'the search finished');

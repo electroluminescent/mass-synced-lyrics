@@ -12,6 +12,8 @@ const ICON_IMG = new Map();      // icons drawn on the label canvas, by name and
 
 const BG = 'oklch(23.9% 0.010 268.3)', WAVE = 'oklch(48.8% 0.024 264.3)', WAVE_PLAYED = 'oklch(66.2% 0.025 264.4)', PLAYHEAD = 'oklch(67.3% 0.215 25.0)', LAST_STOP = 'oklch(77.3% 0.136 235.1)';
 const WAVE_VOC = 'oklch(51.7% 0.104 297.3)', WAVE_VOC_PLAYED = 'oklch(69.7% 0.107 297.4)';   // the vocals alone
+const LABEL_W = 144;                                  // the timelines' names (room for the Found bracket)
+const FOUND = 'oklch(72.0% 0.060 330.0)';           // the Found bracket: the found versions' first hue, quieter
 const RULER = 'oklch(70.4% 0.016 260.7)', GRID = 'oklch(100.0% 0.000 0.0 / 0.06)', TEXT = 'oklch(17.6% 0.014 258.4)', LABEL = 'oklch(85.0% 0.012 259.8)';
 
 const GEO = {
@@ -78,8 +80,8 @@ export class Timeline {
   resize() {
     const dpr = window.devicePixelRatio || 1;
     const h = this.height();
-    const w = Math.max(50, this.cv.clientWidth || this.el.clientWidth - 130);
-    for (const [c, cw] of [[this.cv, w], [this.lbl, 128]]) {
+    const w = Math.max(50, this.cv.clientWidth || this.el.clientWidth - LABEL_W - 2);
+    for (const [c, cw] of [[this.cv, w], [this.lbl, LABEL_W]]) {
       c.style.height = h + 'px';
       if (c.width !== Math.round(cw * dpr) || c.height !== Math.round(h * dpr)) {
         c.width = Math.round(cw * dpr);
@@ -100,7 +102,7 @@ export class Timeline {
 
   laneTip(l) {
     const st = l.status === 'planned' ? (l.key === 'edited' ? '\nEditing: not connected yet' : '\nNot connected yet') : '';
-    return [l.label, l.title || '', l.note || '', l.cand ? 'Click: show this version in Edited' : ''].filter(Boolean).join('\n') + st;
+    return [l.label, l.title || '', l.note || '', l.group === 'found' ? 'Click: use this version (Edited starts from it)' : l.cand ? 'Click: show this version in the list' : ''].filter(Boolean).join('\n') + st;
   }
 
   // ---------------------------------------------------------------- time ↔ x
@@ -208,22 +210,41 @@ export class Timeline {
     const c = this.lbl, x = c.getContext('2d');
     x.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     x.fillStyle = BG;
-    x.fillRect(0, 0, 128, this.h);
+    x.fillRect(0, 0, LABEL_W, this.h);
     x.font = `${this.g.font}px "Segoe UI", system-ui, sans-serif`;
     x.textBaseline = 'middle';
-    this.model.lanes.forEach((l, i) => {
+    // the versions found online, grouped: a bracket down their left with "Found" along it
+    const lanes = this.model.lanes;
+    for (let i = 0; i < lanes.length; i++) {
+      if (lanes[i].group !== 'found' || (i && lanes[i - 1].group === 'found')) continue;
+      let j = i;
+      while (j + 1 < lanes.length && lanes[j + 1].group === 'found') j++;
+      const y0 = this.laneY(i) + 1, y1 = this.laneY(j) + this.g.lane - 1;
+      x.strokeStyle = FOUND; x.lineWidth = 1;
+      x.beginPath(); x.moveTo(13.5, y0); x.lineTo(10.5, y0); x.lineTo(10.5, y1); x.lineTo(13.5, y1); x.stroke();
+      const fs = Math.max(8, Math.min(10, this.g.font - 1));
+      x.font = `600 ${fs}px "Segoe UI", system-ui, sans-serif`;
+      const tw = x.measureText('Found').width;
+      if (y1 - y0 >= tw + 6) {
+        x.save(); x.translate(5.5, (y0 + y1) / 2); x.rotate(-Math.PI / 2);
+        x.fillStyle = FOUND; x.textAlign = 'center'; x.fillText('Found', 0, 0); x.restore();
+      }
+    }
+    lanes.forEach((l, i) => {
       const y = this.laneY(i), mid = y + this.g.lane / 2;
+      const ind = l.group === 'found' ? 12 : 0;            // inside the Found bracket
       x.fillStyle = l.color;
-      x.fillRect(4, y + 1, 3, this.g.lane - 2);
+      x.fillRect(4 + ind, y + 1, 3, this.g.lane - 2);
       const is = Math.min(16, this.g.lane - 2);
       const img = l.icon ? this.icon(l.icon, l.color, is) : null;
-      if (img && img.complete) x.drawImage(img, 11, mid - is / 2, is, is);
-      x.fillStyle = l.chosenHere ? 'oklch(100.0% 0.000 0.0)' : LABEL;
-      x.font = `${l.chosenHere ? '600 ' : ''}${this.g.font}px "Segoe UI", system-ui, sans-serif`;
-      x.fillText(clip(x, l.label, 96 - is), 15 + is, mid);
+      if (img && img.complete) x.drawImage(img, 11 + ind, mid - is / 2, is, is);
+      const strong = l.chosenHere || l.selected;
+      x.fillStyle = strong ? 'oklch(100.0% 0.000 0.0)' : LABEL;
+      x.font = `${strong ? '600 ' : ''}${this.g.font}px "Segoe UI", system-ui, sans-serif`;
+      x.fillText(clip(x, l.label, LABEL_W - 32 - is - ind), 15 + is + ind, mid);
       if (l.status === 'planned') {            // not connected yet: a hollow dot
         x.strokeStyle = 'oklch(64.9% 0.016 264.5)';
-        x.beginPath(); x.arc(120, mid, 3, 0, Math.PI * 2); x.stroke();
+        x.beginPath(); x.arc(LABEL_W - 8, mid, 3, 0, Math.PI * 2); x.stroke();
       }
     });
   }

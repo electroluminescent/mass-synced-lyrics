@@ -244,6 +244,7 @@ def rank_by_heard(cands: list[Candidate], heard_words: list) -> list[Candidate]:
                 f" · fits what was heard: {round(a['close'] * 100)}% of {a['lines']} lines within 0.5 s" + \
                 (f", {'late' if a['offset'] < 0 else 'early'} by {abs(a['offset']):.2f} s" if abs(a["offset"]) >= 0.1 else "")
             c.label = f"{SERVICES.get(c.source, c.source)} {round(a['close'] * 100)}%"   # short: the timeline's label
+            c.fit = a["close"]
         scored.append((-(a["close"] if a else -1), n, c))
     return [c for _, _, c in sorted(scored, key=lambda x: (x[0], x[1]))]
 
@@ -257,8 +258,8 @@ def _cache_path(path: str) -> str:
 def save(path: str, cands: list[Candidate]) -> None:
     p = _cache_path(path)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    data = [{"key": c.key, "source": c.source, "label": c.label, "detail": c.detail, "text": lyr.to_lrc(c.lyrics)}
-            for c in cands]
+    data = [{"key": c.key, "source": c.source, "label": c.label, "detail": c.detail, "fit": c.fit, "base": c.base,
+             "text": lyr.to_lrc(c.lyrics)} for c in cands]
     with open(p, "w", encoding="utf-8") as fh:
         json.dump({"made": time.time(), "versions": data}, fh, ensure_ascii=False)
 
@@ -273,5 +274,16 @@ def cached(path: str, duration: float | None = None) -> list[Candidate]:
     for d in data.get("versions", []):
         parsed = lyr.parse(d.get("text", ""), duration)
         if parsed.lines:
-            out.append(Candidate(d["key"], d["source"], d["label"], parsed, detail=d.get("detail", "")))
+            out.append(Candidate(d["key"], d["source"], d["label"], parsed, detail=d.get("detail", ""),
+                                 fit=d.get("fit"), base=d.get("base", "")))
     return out
+
+
+def keep_word_synced(path: str, found: list[Candidate]) -> list[Candidate]:
+    """Searching again: the new versions, and the word-synced one made before (its own work) after them."""
+    return found + [c for c in cached(path) if c.source == "wordsync"]
+
+
+def put_word_synced(path: str, cand: Candidate) -> None:
+    """The song's word-synced version (one per song): replaces the one made before."""
+    save(path, [c for c in cached(path) if c.source != "wordsync"] + [cand])
