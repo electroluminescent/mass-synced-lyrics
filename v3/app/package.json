@@ -1,7 +1,7 @@
 {
   "name": "mass-synced-lyrics-3",
   "productName": "Mass Synced Lyrics 3",
-  "version": "3.0.0-alpha.16",
+  "version": "3.0.0-alpha.17",
   "description": "Find, edit and write time-synced lyrics, one song at a time or a whole library.",
   "main": "main.js",
   "author": "electroluminescent",

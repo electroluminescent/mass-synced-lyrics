@@ -1,5 +1,17 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.17
+- **Word-sync uses the interpreted lyrics for where lines end, not only where words start.** A found version with a
+  long silence inside a line (an instrumental it doesn't mark: "And you won't think that" at 6:12 in Let It Happen,
+  with the next line 25 s later) had its words spread across the silence. Now:
+  - words not matched to a word heard are spread over the time that's sung (the voiced stretches of the vocals),
+    never over a silence;
+  - each line ends where the singing of its last word ends; the silence until the next line becomes a gap (an
+    empty line in the LRC, so it's kept when the lyrics are written);
+  - a line's own expected end comes from where its last matched word's singing stops.
+  Against Flower in a Hurricane's word-timed lyrics: words more than 1 s off 3 → 0 (NetEase versions), within
+  0.3 s 91–95 % → 92–95 %.
+
 ## 3.0.0-alpha.16
 - **Select Best Match | Word-sync** (top right, beside Find synced lyrics).
   - **Select Best Match** uses the found version that fits what was heard best (Edited starts from it). Clicking
