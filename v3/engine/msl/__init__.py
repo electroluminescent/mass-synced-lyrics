@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 
-__version__ = "3.0.0a13"
+__version__ = "3.0.0a14"
 APP_NAME = "mass-synced-lyrics-3"
 APP_TITLE = "Mass Synced Lyrics"
 V2_APP_NAME = "mass-synced-lyrics"         # settings are carried over from 2.x on the first start

@@ -1,5 +1,25 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.14
+Measured over whole songs against their own word-timed lyrics (Flower in a Hurricane, Let It Happen) and the
+line-timed lyrics of five more songs, not tuned to particular words.
+- **Word starts come where the word starts to sound, not where its letter is recognised.** The aligner
+  recognises a letter a little after it starts: the first word of a sung stretch now starts when the singing
+  starts (if that's within 0.4 s before its first letter, after a pause of 0.15 s or more), and a word starting on
+  a vowel 0.06 s earlier.
+- **The full-precision aligner** (378 MB, downloaded once; the 8-bit one was a little less exact).
+- **Whisper's sign-offs heard in music are left out**: it was trained on subtitled videos, so instrumentals come out
+  as "Thank you.", "Transcription by CastingWords" and the like (six "Thank you."s in Let It Happen's
+  instrumentals). A segment saying only one of these, standing alone or that Whisper was unsure of, is dropped.
+- **Words whose letters weren't found in the vocals count as not heard** (confidence 0: dimmed, and left out by
+  Confident from).
+- Results so far: within 0.15 s: Flower in a Hurricane 71 % → 75 % (49 % in alpha.12), Let It Happen 50 % → 61 %
+  (53 %); five line-timed songs, line starts within 0.2 s 64 % → 72 % (67 %).
+- `engine/tools/timing_eval.py SONG …` scores every timing method on songs that have timed lyrics.
+- What timing can't fix: where Whisper mishears or misses words (Let It Happen's processed vocals at the end:
+  "A friend of mine" for "Oh, but maybe I was ready all along"), there are no right words to place.
+- Songs aligned before are aligned again (once) the next time they're opened.
+
 ## 3.0.0-alpha.13
 - **Interpreted words are aligned to the sung letters** (new Word timing, now the default; English). Whisper
   hears the words well but times them loosely: its times come from where its attention looked, so a line's first

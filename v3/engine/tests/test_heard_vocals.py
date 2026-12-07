@@ -110,15 +110,16 @@ def test_words_are_aligned_where_their_letters_are_sung():
     # a word outside its band can't be placed there: nothing is made up
     far = [[0.0, 0.3, "pay", 0.9], [3.3, 3.9, "Like", 0.9]]
     assert align.align(far, lp, vocab, band=0.5) == [None, None]
-    # shown: each word lasts while it's sung (the voiced stretch) or until the next word starts
+    # shown: each word starts when the stretch of singing it opens starts (its letter is recognised a little
+    # later), and lasts while it's sung (the voiced stretch) or until the next word starts
     w = align.aligned_words(words, [[0.98, 2.3], [2.68, 3.2]], times)
-    assert abs(w[0][1] - 2.33) < 0.01 and abs(w[1][0] - 2.70) < 0.001 and abs(w[1][1] - 3.23) < 0.01, w
+    assert w[0][0] == 0.98 and abs(w[0][1] - 2.33) < 0.01 and w[1][0] == 2.68 and abs(w[1][1] - 3.23) < 0.01, w
     # the timing uses it once it's there; until then (or not English) the words are snapped, and it says so
     res = {"raw": words, "onsets": [], "voiced": [[0.98, 2.3], [2.68, 3.2]], "language": "en"}
     assert heard.timed(res, "align")["align_needed"] is True
     assert heard.timed({**res, "language": "fr"}, "align")["align_needed"] is False
-    got = heard.timed({**res, "aligned": times}, "align")
-    assert got["timing"] == "align" and abs(got["words"][1][0] - 2.70) < 0.001
+    got = heard.timed({**res, "aligned": times, "aligned_v": heard.ALIGNED_VERSION}, "align")
+    assert got["timing"] == "align" and got["words"][1][0] == 2.68
 
 
 def test_a_word_is_sung_in_one_go_its_letters_on_one_side_of_a_breath():
@@ -131,3 +132,14 @@ def test_a_word_is_sung_in_one_go_its_letters_on_one_side_of_a_breath():
     assert align.align(words, lp, vocab, band=1.0)[0][0] == 1.0            # without the singing: from the Y
     got = align.align(words, lp, vocab, band=1.0, spans=spans)[0]
     assert abs(got[0] - 2.0) < 0.001 and got[1] > 2.1, got                  # with it: after the breath
+
+
+def test_whispers_sign_offs_heard_in_music_are_left_out():
+    from msl import heard
+    words = [[10.0, 10.4, "Only", 0.9, 0], [10.4, 10.8, "love", 0.9, 0],
+             [40.0, 40.5, "Thank", 0.05, 1], [40.5, 40.9, "you.", 0.99, 1],                # alone, in the music
+             [70.0, 71.0, "Transcription", 0.2, 2], [71.0, 71.1, "by", 0.9, 2], [71.1, 72.0, "CastingWords", 0.9, 2],
+             [90.0, 90.3, "and", 0.9, 3], [90.3, 90.6, "thank", 0.95, 4], [90.6, 90.9, "you", 0.95, 4],
+             [90.9, 91.3, "too", 0.9, 5]]                                                  # sung: kept
+    kept, n = heard.drop_hallucinations(words)
+    assert n == 5 and [w[2] for w in kept] == ["Only", "love", "and", "thank", "you", "too"], kept

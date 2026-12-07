@@ -7,7 +7,7 @@ along the vocals; the best path (Viterbi over the CTC trellis) gives each word t
 sung. Each word may only be placed within `band` s of where Whisper heard it, so a word that's hard to make out
 can't drift into a neighbouring line.
 
-English only (the model is facebook/wav2vec2-base-960h, int8 ONNX by Xenova, 95 MB, downloaded once); for other
+English only (the model is facebook/wav2vec2-base-960h, ONNX by Xenova, 378 MB, downloaded once); for other
 languages the words keep Whisper's times.
 """
 from __future__ import annotations
@@ -18,8 +18,8 @@ import re
 import threading
 
 REPO = "Xenova/wav2vec2-base-960h"
-FILES = ["onnx/model_quantized.onnx", "vocab.json"]
-SIZE_MB = 96
+FILES = ["onnx/model.onnx", "vocab.json"]        # full precision: closer than the 8-bit one (measured)
+SIZE_MB = 378
 LANGUAGES = ("en",)
 SR, HOP = 16000, 320                    # 16 kHz in, one letter guess each 20 ms out
 _sess = None
@@ -211,13 +211,49 @@ def align(words: list, lp, vocab: dict, band: float = 1.0, min_score: float = MI
     return res
 
 
+VOWEL_LEAD = 0.06       # a word starting on a vowel is sounding a little before its letter is recognised
+STRETCH_BACK = 0.4      # how far before its first letter a word may start, when it opens a sung stretch
+STRETCH_PAUSE = 0.15    # … that comes after a pause at least this long
+
+
+def _refine_starts(out: list, times: list, spans: list | None) -> None:
+    """Where the letters are recognised is a little after where the word starts to sound:
+    - the first word of a sung stretch (after a pause) starts when the singing starts, if that's within
+      STRETCH_BACK s before its first letter and the word before isn't in the stretch too;
+    - a word starting on a vowel starts VOWEL_LEAD s earlier (not before the word before's last letter)."""
+    import bisect
+    starts = [a for a, _ in spans or []]
+    for k, w in enumerate(out):
+        if times[k] is None:
+            continue
+        if spans:
+            i = bisect.bisect_right(starts, w[0] + 0.02) - 1
+            if i >= 0:
+                a = spans[i][0]
+                opens = (a <= w[0] + 0.02 and w[0] - a <= STRETCH_BACK
+                         and (i == 0 or a - spans[i - 1][1] >= STRETCH_PAUSE)
+                         and not (k and out[k - 1][0] >= a - 0.02))
+                if opens:
+                    w[0] = round(min(w[0], a), 3)
+        if re.match(r"[aeiou]", re.sub(r"[^a-z]", "", str(w[2]).lower())[:1] or "x"):
+            floor = times[k - 1][1] if k and times[k - 1] else w[0] - VOWEL_LEAD
+            w[0] = round(max(floor, min(w[0], times[k][0] - VOWEL_LEAD)), 3)
+        if k and out[k - 1][1] > w[0]:
+            out[k - 1][1] = w[0]
+
+
 def aligned_words(words: list, spans: list | None, times: list) -> list:
     """Whisper's words with the aligned times. A word's letters are short; it lasts until the singing stops or
-    the next word starts. Words that couldn't be aligned keep Whisper's times, fitted between their neighbours."""
+    the next word starts. Words that couldn't be aligned keep Whisper's times, fitted between their neighbours;
+    their letters weren't found in the vocals, so they count as not heard (confidence 0: dimmed, and left out by
+    Confident from)."""
     out = [list(w) for w in words]
     for w, t in zip(out, times):
         if t:
             w[0], w[1] = t
+        elif len(w) > 3:
+            w[3] = 0.0
+    _refine_starts(out, times, spans)
     import bisect
     starts = [a for a, _ in spans or []]
     for k, w in enumerate(out):

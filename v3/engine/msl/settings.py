@@ -162,7 +162,7 @@ SCHEMA: tuple[Setting, ...] = (
             "How the words heard are placed in time. Whisper hears the words well but times them loosely (a line's "
             "first word often lands in the held note before it). Aligned to the sung letters makes wav2vec2 spell "
             "Whisper's words along the vocals and gives each word where its letters are sung: the most exact, "
-            "English only (a 96 MB model, downloaded once; about half a minute a song, done once and kept). "
+            "English only (a 378 MB model, downloaded once; about half a minute a song, done once and kept). "
             "Snap to sung sounds moves Whisper's starts to nearby onsets; Whisper's own times are as heard. "
             "Switching doesn't listen again.", "choice", "align", LIVE,
             choices=(("align", "Aligned to the sung letters"), ("onsets", "Snap to sung sounds"),

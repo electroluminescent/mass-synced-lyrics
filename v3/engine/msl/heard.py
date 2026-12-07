@@ -324,6 +324,50 @@ def retime(words: list, timing: str, ons: list, spans: list | None) -> list:
     return words
 
 
+# What Whisper says over music with no words in it: it was trained on subtitled videos, so silence or an
+# instrumental often comes out as a subtitler's sign-off. A segment saying only one of these, that stands alone
+# (2 s or more from any other word) or that Whisper wasn't sure of, is left out.
+HALLUCINATIONS = ("thank you", "thanks", "thank you very much", "thank you so much", "thanks for watching",
+                  "thank you for watching", "thanks for listening", "thank you for listening", "please subscribe",
+                  "subscribe", "bye", "bye bye", "you", "music", "applause", "laughter", "the end",
+                  "see you next time", "i'll see you next time")
+HALLUCINATION_PREFIXES = ("subtitles by", "transcription by", "transcribed by", "translated by", "captions by",
+                          "subtitled by", "amara org", "www ")
+
+
+def _phrase(ws: list) -> str:
+    """The words as plain lower-case text: "Thank you." → "thank you"."""
+    return " ".join(" ".join(re.sub(r"[^a-z0-9' ]", " ", str(w[2]).lower()).split()) for w in ws).strip()
+
+
+def drop_hallucinations(words: list) -> tuple[list, int]:
+    """Whisper's words without its known sign-offs heard in music (see HALLUCINATIONS). Returns (words, dropped)."""
+    if not words:
+        return words, 0
+    groups, cur = [], [0]
+    for k in range(1, len(words)):
+        same = (words[k][4] == words[k - 1][4]) if len(words[k]) > 4 and len(words[k - 1]) > 4 else \
+            words[k][0] - words[k - 1][1] < 1.0
+        if same:
+            cur.append(k)
+        else:
+            groups.append(cur)
+            cur = [k]
+    groups.append(cur)
+    drop = set()
+    for g in groups:
+        text = " ".join(_phrase([words[k]]) for k in g).strip()
+        if not (text in HALLUCINATIONS or text.startswith(HALLUCINATION_PREFIXES)):
+            continue
+        before = words[g[0] - 1][1] if g[0] else -1e9
+        after = words[g[-1] + 1][0] if g[-1] + 1 < len(words) else 1e9
+        alone = words[g[0]][0] - before >= 2.0 and after - words[g[-1]][1] >= 2.0
+        unsure = min(float(words[k][3]) for k in g) < 0.5
+        if alone or unsure:
+            drop.update(g)
+    return [w for k, w in enumerate(words) if k not in drop], len(drop)
+
+
 def can_align(result: dict) -> bool:
     from . import align
     return (result.get("language") or "") in align.LANGUAGES
@@ -335,15 +379,22 @@ def timed(result: dict, timing: str, gaps: bool = True) -> dict:
     sung sounds, and align_needed says whether aligning would help."""
     from . import align
     raw = result.get("raw") or result.get("words") or []
+    aligned = result.get("aligned")
+    if aligned and len(aligned) == len(raw):
+        keep = set(id(w) for w in drop_hallucinations(raw)[0])
+        aligned = [t for w, t in zip(raw, aligned) if id(w) in keep]
+        raw = [w for w in raw if id(w) in keep]
+    else:
+        raw = drop_hallucinations(raw)[0]
     spans = result.get("voiced") if gaps else None
     need = False
-    if timing == "align" and result.get("aligned"):
-        words = align.aligned_words(raw, result.get("voiced"), result["aligned"])
+    if timing == "align" and aligned and result.get("aligned_v") == ALIGNED_VERSION:
+        words = align.aligned_words(raw, result.get("voiced"), aligned)
         if spans:
             words = trim_to_voice(words, spans, split=False)
         used = "align"
     else:
-        need = timing == "align" and can_align(result) and not result.get("aligned")
+        need = timing == "align" and can_align(result) and result.get("aligned_v") != ALIGNED_VERSION
         used = "onsets" if timing == "align" else timing
         words = retime(raw, used, result.get("onsets") or [], spans)
     keep = ("raw", "onsets", "voiced", "voiced_v", "aligned", "aligned_v")
@@ -351,7 +402,7 @@ def timed(result: dict, timing: str, gaps: bool = True) -> dict:
             "chosen_timing": timing, "align_needed": need, "gaps": bool(gaps and result.get("voiced"))}
 
 
-ALIGNED_VERSION = 1
+ALIGNED_VERSION = 2          # 2: the full-precision aligner
 
 
 def align_result(path: str, result: dict, *, progress=None, note=None, cancel=None, log=None) -> dict:
