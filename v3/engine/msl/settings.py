@@ -159,11 +159,14 @@ SCHEMA: tuple[Setting, ...] = (
             "fewer wrong words and time them more exactly than the whole mix.", "choice", "vocals", LIVE,
             choices=(("vocals", "The vocals (separated)"), ("mix", "The whole mix"))),
     Setting("heard_timing", "heard", "Word timing",
-            "How the words heard are placed in time. Whisper's own times often come a little early or late; "
-            "Snap to sung sounds moves each word's start to where a sung sound starts nearby (an onset in the "
-            "vocals). Switching doesn't listen again. Coming next: forced alignment (wav2vec2 / MMS, the most "
-            "exact) and stable-ts.", "choice", "onsets", LIVE,
-            choices=(("onsets", "Snap to sung sounds"), ("whisper", "Whisper's own times"))),
+            "How the words heard are placed in time. Whisper hears the words well but times them loosely (a line's "
+            "first word often lands in the held note before it). Aligned to the sung letters makes wav2vec2 spell "
+            "Whisper's words along the vocals and gives each word where its letters are sung: the most exact, "
+            "English only (a 96 MB model, downloaded once; about half a minute a song, done once and kept). "
+            "Snap to sung sounds moves Whisper's starts to nearby onsets; Whisper's own times are as heard. "
+            "Switching doesn't listen again.", "choice", "align", LIVE,
+            choices=(("align", "Aligned to the sung letters"), ("onsets", "Snap to sung sounds"),
+                     ("whisper", "Whisper's own times"))),
     Setting("heard_gaps", "heard", "Gaps where the singing stops",
             "Whisper gives each word until the next one starts, so its words touch. With this on, each word ends "
             "where the vocals go quiet and starts where they start again, leaving the gaps that are sung. Needs "
@@ -311,6 +314,17 @@ class Store:
                 self.ui.update(v)
             else:
                 self.extra[k] = v
+        if data is not None and self.extra.get("_timing_v", 1) < 2:
+            # alpha.13: words aligned to the sung letters is the new way of timing; earlier choices were between
+            # two looser ones, so everyone moves to it once (and can choose again)
+            self.values["heard_timing"] = "align"
+            self.extra["_timing_v"] = 2
+            try:
+                self.save()
+            except OSError:
+                pass
+        elif data is None:
+            self.extra["_timing_v"] = 2
 
     def _from_v2(self) -> dict | None:
         """First start: carry the 2.x settings over (those with the same meaning)."""

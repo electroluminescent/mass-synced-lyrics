@@ -1,5 +1,21 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.13
+- **Interpreted words are aligned to the sung letters** (new Word timing, now the default; English). Whisper
+  hears the words well but times them loosely: its times come from where its attention looked, so a line's first
+  word often lands in the held note before it ("hurricane We see", "pay Like a"), whatever rules are added on top.
+  Now wav2vec2 (the forced aligner WhisperX uses; 96 MB, downloaded once, about half a minute a song on the CPU,
+  done once and kept) is made to spell Whisper's words along the vocals, and each word gets the stretch where its
+  letters are sung. Each word stays within 1 s of where Whisper heard it, a word whose letters weren't really
+  heard keeps Whisper's time, and a word's letters are kept on one side of a breath (a word is sung in one go).
+  Songs interpreted before are aligned automatically the next time they're opened (no listening again).
+- Measured, rather than tuned to one song: against word-timed lyrics (Flower in a Hurricane) words within 0.15 s
+  48 % → 71 %, within 0.3 s 84 % → 93 %; against line-timed lyrics from LRCLIB for five other songs (ABBA, Arctic
+  Monkeys, Laufey, Men at Work, Tame Impala; each file's own offset removed) line starts within 0.3 s 79 % → 81 %,
+  more than 1 s off 6 → 3 (Whisper alone: 59 %, 11).
+- Everyone's Word timing moves to Aligned to the sung letters once (Snap to sung sounds and Whisper's own times
+  are still there).
+
 ## 3.0.0-alpha.12
 - **A line's first word no longer lands in the held last note of the line before.** Whisper moves on to the next
   word too soon when a note is held ("…to pay……" then "Like" timed at 1:11.5, in the middle of the held "pay";

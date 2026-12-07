@@ -56,7 +56,7 @@ class Backend:
             "library.rows": self.library.rows, "library.remove": self.library_remove,
             "library.clear": self.library_clear,
             "track.open": self.track_open, "audio.copy": self.audio_copy, "edits.save": self.edits_save,
-            "heard.extract": self.heard_extract, "heard.stop": self.heard_stop, "heard.get": self.heard_get,
+            "heard.extract": self.heard_extract, "heard.align": self.heard_align, "heard.stop": self.heard_stop, "heard.get": self.heard_get,
             "vocals.make": self.vocals_make,
         }
         self._save_timer = None
@@ -318,6 +318,33 @@ class Backend:
             self.event("activity", {"text": ""})
 
         return self._start_job("Interpreting lyrics", id, run, finished)
+
+    def heard_align(self, id: str) -> Deferred:  # noqa: A002
+        """Align the words already heard to the sung letters (no listening again)."""
+        post = self.loop.post
+        last = {"t": 0.0}
+
+        def progress(f, text=None):
+            now = time.monotonic()
+            if now - last["t"] > 0.25 or f >= 1:
+                last["t"] = now
+                post(self.event, "heard", {"id": id, "progress": round(f, 3), "text": text})
+                post(self.event, "activity", {"text": f"Aligning lyrics: {text or ''}"})
+
+        def run(t, cancel):
+            got = heard.cached(t.path, self.store.get("heard_model"), self.store.get("heard_source")) or heard.cached(t.path)
+            if not got:
+                raise RuntimeError("Nothing interpreted for this song yet.")
+            post(self.log, f"Aligning the interpreted words of {os.path.basename(t.path)} to the sung letters.")
+            heard.align_result(t.path, got, cancel=cancel, progress=progress, log=lambda m: post(self.log, m),
+                               note=lambda n: post(self.event, "heard", {"id": id, "text": n}))
+            return {**self._heard_state(t.path), "vocals_path": vocals.cached(t.path)}
+
+        def finished(ok, value):
+            self.event("heard", {"id": id, "state": "done" if ok else "error"})
+            self.event("activity", {"text": ""})
+
+        return self._start_job("Aligning lyrics", id, run, finished)
 
     def vocals_make(self, id: str) -> Deferred:  # noqa: A002
         post = self.loop.post

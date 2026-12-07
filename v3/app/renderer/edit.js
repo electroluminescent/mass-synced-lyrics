@@ -207,6 +207,7 @@ export class EditPage {
     this.vocalsNote.textContent = '';
     this.markSource();
     this.updateHeardButton();
+    this.alignIfNeeded();
     this.app.saveUi('last_track', t.id);
     this.app.saveUi('last_pos', resumeAt);
     this.savedPosAt = performance.now();
@@ -465,19 +466,22 @@ export class EditPage {
     else setIcon(this.btnHeard, 'ear', h && h.status === 'ready' ? 'Interpret again' : 'Interpret Lyrics from audio');
   }
 
-  async extract() {
+  /** Interpret the song (listen); or, with alignOnly, only align the words heard before to the sung letters. */
+  async extract(alignOnly = false) {
     if (!this.open) return;
     if (this.heardBusy) { window.api.call('heard.stop'); return; }
     const id = this.open.track.id;
     const c = this.chosen();
     const hint = c ? c.lines.map((l) => l.text).filter(Boolean).join(' ') : '';
     this.heardBusy = id;
-    this.open.heard = { ...(this.open.heard || {}), status: 'partial', words: [] };    // words appear as they're heard
-    this.relane();
+    if (!alignOnly) {
+      this.open.heard = { ...(this.open.heard || {}), status: 'partial', words: [] };  // words appear as they're heard
+      this.relane();
+    }
     this.updateHeardButton();
-    this.heardProgress(0, 'Starting');
+    this.heardProgress(0, alignOnly ? 'Aligning' : 'Starting');
     try {
-      const res = await window.api.call('heard.extract', { id, hint });
+      const res = await window.api.call(alignOnly ? 'heard.align' : 'heard.extract', alignOnly ? { id } : { id, hint });
       if (this.open && this.open.track.id === id) {
         this.open.heard = res;
         if (res.vocals_path) { this.open.vocals = res.vocals_path; this.markSource(); }   // interpreting isolated them
@@ -536,7 +540,16 @@ export class EditPage {
     if (!this.open || this.heardBusy) return;
     const id = this.open.track.id;
     const h = await window.api.call('heard.get', { id }).catch(() => null);
-    if (h && this.open && this.open.track.id === id) { this.open.heard = h; this.relane(); }
+    if (h && this.open && this.open.track.id === id) { this.open.heard = h; this.relane(); this.alignIfNeeded(); }
+  }
+
+  /** Words heard before alignment to the sung letters existed (or before choosing it) get aligned, once. */
+  alignIfNeeded() {
+    const h = this.open && this.open.heard;
+    if (h && h.status === 'ready' && h.align_needed && !this.heardBusy && !this.alignTried?.has(this.open.track.id)) {
+      (this.alignTried ||= new Set()).add(this.open.track.id);
+      this.extract(true);
+    }
   }
 
   /** Right-click anywhere on the timelines: what fits where you clicked, then the controls. */

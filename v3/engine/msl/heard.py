@@ -30,7 +30,7 @@ from .decode import Cancelled, signature
 SAMPLE_RATE = 16000
 MODEL_SIZES_MB = {"tiny": 75, "base": 145, "small": 485, "medium": 1530, "distil-large-v3": 1510,
                   "large-v3-turbo": 1620, "large-v3": 3090}
-TIMINGS = ("whisper", "onsets")
+TIMINGS = ("align", "onsets", "whisper")
 VOICED_VERSION = 2                  # how voiced() finds the singing; results kept with another are worked out again
 
 
@@ -324,12 +324,75 @@ def retime(words: list, timing: str, ons: list, spans: list | None) -> list:
     return words
 
 
+def can_align(result: dict) -> bool:
+    from . import align
+    return (result.get("language") or "") in align.LANGUAGES
+
+
 def timed(result: dict, timing: str, gaps: bool = True) -> dict:
-    """The words heard, timed by the chosen method (from what was kept: no listening again)."""
+    """The words heard, timed by the chosen method (from what was kept: no listening again). Aligned to the sung
+    letters needs the alignment done (align_result); until then (or for another language) the words are snapped to
+    sung sounds, and align_needed says whether aligning would help."""
+    from . import align
     raw = result.get("raw") or result.get("words") or []
-    words = retime(raw, timing, result.get("onsets") or [], result.get("voiced") if gaps else None)
-    return {**{k: v for k, v in result.items() if k not in ("raw", "onsets", "voiced", "voiced_v")}, "words": words,
-            "timing": timing, "gaps": bool(gaps and result.get("voiced"))}
+    spans = result.get("voiced") if gaps else None
+    need = False
+    if timing == "align" and result.get("aligned"):
+        words = align.aligned_words(raw, result.get("voiced"), result["aligned"])
+        if spans:
+            words = trim_to_voice(words, spans, split=False)
+        used = "align"
+    else:
+        need = timing == "align" and can_align(result) and not result.get("aligned")
+        used = "onsets" if timing == "align" else timing
+        words = retime(raw, used, result.get("onsets") or [], spans)
+    keep = ("raw", "onsets", "voiced", "voiced_v", "aligned", "aligned_v")
+    return {**{k: v for k, v in result.items() if k not in keep}, "words": words, "timing": used,
+            "chosen_timing": timing, "align_needed": need, "gaps": bool(gaps and result.get("voiced"))}
+
+
+ALIGNED_VERSION = 1
+
+
+def align_result(path: str, result: dict, *, progress=None, note=None, cancel=None, log=None) -> dict:
+    """Align the words heard to the sung letters (once; kept with the result). progress(fraction, text)."""
+    from . import align, vocals
+
+    if not can_align(result) or not result.get("raw"):
+        return result
+    say = note or (lambda _t: None)
+    prog = progress or (lambda _f, _t=None: None)
+    folder = align.model_dir(note=say, cancel=cancel, progress=lambda f, t: prog(0.1 * f, t))
+    src = vocals.cached(path) if result.get("source") == "vocals" else path
+    if not src:
+        return result
+    say("Reading audio")
+    audio = load_audio(src)
+    say("Aligning 0%")
+    try:
+        lp = align.emissions(audio, folder, cancel=cancel,
+                             progress=lambda f: prog(0.1 + 0.85 * f, f"Aligning {f * 100:.0f}%"))
+    except align.Cancelled:
+        raise Cancelled()
+    _, vocab = align._session(folder)
+    spans = result.get("voiced") if result.get("voiced_v") == VOICED_VERSION else None
+    if result.get("source") == "vocals" and spans is None:
+        spans = voiced(audio)
+    times = align.align(result["raw"], lp, vocab, spans=spans)
+    done = sum(1 for t in times if t)
+    if log:
+        log(f"Aligned {done} of {len(times)} words to the sung letters.")
+    result = {**result, "aligned": times, "aligned_v": ALIGNED_VERSION}
+    if result.get("source") == "vocals" and result.get("voiced_v") != VOICED_VERSION:
+        result["voiced"], result["voiced_v"] = voiced(audio), VOICED_VERSION
+    try:
+        with open(_cache_path(path, result.get("model", ""), result.get("source", "vocals")), "w",
+                  encoding="utf-8") as fh:
+            json.dump(result, fh, ensure_ascii=False)
+    except OSError:
+        pass
+    prog(1.0, "Aligned")
+    return result
 
 
 def add_voiced(path: str, result: dict) -> dict:
@@ -439,6 +502,7 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
         stages[name] = (at, at + share)
         at += share
     listen0 = at
+    listen1 = 1.0 if timing != "align" else listen0 + (1 - listen0) * 0.75     # then aligning, if English
 
     audio_path = path
     if source == "vocals":
@@ -498,12 +562,21 @@ def extract(path: str, *, model: str = "small", device: str = "auto", language: 
                     words_cb(retime(new, timing, ons, spans if gaps else None))
                 if duration:
                     f = min(1.0, seg.end / duration)
-                    prog(listen0 + (1 - listen0) * f, f"Listening {f * 100:.0f}% · {len(words)} words")
+                    prog(listen0 + (listen1 - listen0) * f, f"Listening {f * 100:.0f}% · {len(words)} words")
             result = {"raw": words, "onsets": ons, "voiced": spans, "voiced_v": VOICED_VERSION, "model": model, "device": dev, "source": source,
                       "language": getattr(info, "language", ""), "seconds": round(time.monotonic() - t0, 1),
                       "made": time.time()}
             with open(_cache_path(path, model, source), "w", encoding="utf-8") as fh:
                 json.dump(result, fh, ensure_ascii=False)
+            if timing == "align" and can_align(result):
+                try:
+                    result = align_result(path, result, note=say, cancel=cancel, log=log,
+                                          progress=lambda f, t=None: prog(listen1 + (1 - listen1) * f, t))
+                except Cancelled:
+                    raise
+                except Exception as e:          # the words heard are kept; they're timed as snapped instead
+                    if log:
+                        log(f"The words couldn't be aligned to the sung letters ({type(e).__name__}: {str(e)[:160]}).")
             return timed(result, timing, gaps)
         except Cancelled:
             raise

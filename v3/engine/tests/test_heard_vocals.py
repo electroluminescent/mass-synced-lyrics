@@ -85,3 +85,49 @@ def test_a_line_started_inside_the_held_note_before_it_starts_after_the_breath()
     # a word in the middle of a line (not capitalised) isn't moved this way
     mid = [[71.0, 71.46, "pay", 0.9], [71.46, 72.98, "like", 0.9], [72.98, 73.36, "a", 0.9]]
     assert heard.line_starts_after_breath(mid, spans) == mid
+
+
+def _fake_emissions(T, letters_at, vocab):
+    """Letter log-probabilities: blank everywhere, except each (frame, letter) given, which is sure."""
+    import numpy as np
+    lp = np.full((T, 32), -12.0, "float32")
+    lp[:, 0] = -0.01                                    # blank
+    for f, ch in letters_at:
+        lp[f, :] = -12.0
+        lp[f, vocab[ch]] = -0.01
+    return lp
+
+
+def test_words_are_aligned_where_their_letters_are_sung():
+    from msl import align, heard
+    vocab = {"<pad>": 0, "|": 4, **{c: i for i, c in enumerate("ETAONIHSRDLUMWCFGYPBVKJXQZ'", start=5)}}
+    # "pay" sung at 1.00 s (held), "Like" at 2.70 s: Whisper starts "Like" at 1.46 s, in the held "pay"
+    sung = [(50, "P"), (52, "A"), (55, "Y"), (135, "L"), (137, "I"), (139, "K"), (141, "E")]
+    lp = _fake_emissions(200, sung, vocab)
+    words = [[1.0, 1.46, "pay", 0.9], [1.46, 2.98, "Like", 0.9]]
+    times = align.align(words, lp, vocab, band=1.0)
+    assert times[0][0] == 1.0 and abs(times[1][0] - 2.70) < 0.001, times
+    # a word outside its band can't be placed there: nothing is made up
+    far = [[0.0, 0.3, "pay", 0.9], [3.3, 3.9, "Like", 0.9]]
+    assert align.align(far, lp, vocab, band=0.5) == [None, None]
+    # shown: each word lasts while it's sung (the voiced stretch) or until the next word starts
+    w = align.aligned_words(words, [[0.98, 2.3], [2.68, 3.2]], times)
+    assert abs(w[0][1] - 2.33) < 0.01 and abs(w[1][0] - 2.70) < 0.001 and abs(w[1][1] - 3.23) < 0.01, w
+    # the timing uses it once it's there; until then (or not English) the words are snapped, and it says so
+    res = {"raw": words, "onsets": [], "voiced": [[0.98, 2.3], [2.68, 3.2]], "language": "en"}
+    assert heard.timed(res, "align")["align_needed"] is True
+    assert heard.timed({**res, "language": "fr"}, "align")["align_needed"] is False
+    got = heard.timed({**res, "aligned": times}, "align")
+    assert got["timing"] == "align" and abs(got["words"][1][0] - 2.70) < 0.001
+
+
+def test_a_word_is_sung_in_one_go_its_letters_on_one_side_of_a_breath():
+    from msl import align
+    vocab = {"<pad>": 0, "|": 4, **{c: i for i, c in enumerate("ETAONIHSRDLUMWCFGYPBVKJXQZ'", start=5)}}
+    # "you're": its Y heard in the held note before a breath (at 1.0 s), the rest after it (from 2.0 s)
+    lp = _fake_emissions(200, [(50, "Y"), (100, "O"), (102, "U"), (104, "'"), (106, "R"), (108, "E")], vocab)
+    words = [[1.0, 2.4, "you're", 0.9]]
+    spans = [[0.5, 1.2], [1.95, 2.6]]
+    assert align.align(words, lp, vocab, band=1.0)[0][0] == 1.0            # without the singing: from the Y
+    got = align.align(words, lp, vocab, band=1.0, spans=spans)[0]
+    assert abs(got[0] - 2.0) < 0.001 and got[1] > 2.1, got                  # with it: after the breath
