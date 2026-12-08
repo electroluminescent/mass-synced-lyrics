@@ -314,6 +314,16 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     const widths = await page.evaluate(() => [...document.querySelectorAll('#edit .action')].map((a) =>
       [a.querySelector(':scope > button, :scope > .split').getBoundingClientRect().width, a.querySelector('.action-note').getBoundingClientRect().width]));
     assert.equal(widths.length, 4);                       // Isolate Vocals, Interpret, Find synced lyrics, Select Best Match | Word-sync
+    // all of them in one group, with Auto sync attached on its right
+    const grouped = await page.evaluate(() => {
+      const g = document.querySelector('#edit .pipeline'), auto = g && g.querySelector(':scope > .auto-btn');
+      if (!g || !auto) return null;
+      const gr = g.getBoundingClientRect(), ar = auto.getBoundingClientRect(), acts = g.querySelector('.actions').getBoundingClientRect();
+      const card = document.querySelector('#edit .card.head').getBoundingClientRect();
+      return { inside: g.querySelectorAll('.action').length, right: Math.abs(ar.right - gr.right) < 2, after: ar.left >= acts.right - 1,
+        tall: ar.height >= acts.height - 2, enabled: !auto.disabled, shown: gr.right <= card.right + 0.5 && gr.left >= card.left - 0.5 };
+    });
+    assert.deepEqual(grouped, { inside: 4, right: true, after: true, tall: true, enabled: true, shown: true });
     for (const [b, n] of widths) assert.ok(n <= b + 0.5, JSON.stringify(widths));
     const headCheck = () => page.evaluate(() => {       // the song's card is never squeezed: buttons and notes show
       const h = document.querySelector('#edit .card.head'), r = h.getBoundingClientRect();
@@ -392,6 +402,11 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
       await until(page, () => window.app.edit.heardBusy === null && window.app.edit.open.heard.status === 'ready', null, 600000, 'lyrics extracted');
       const ev = await page.evaluate(() => window.__heard.filter((d) => d.progress !== undefined).length);
       assert.ok(ev >= 2, `progress events: ${ev}`);
+      if (process.env.MSL_E2E_ONLINE) {                   // Auto sync: what's done is skipped; it runs to an end
+        await page.click('#edit .auto-btn');
+        await until(page, () => !window.app.edit.autoBusy, null, 120000, 'auto sync finished');
+        assert.match(await page.locator('#edit .auto-btn .a-sub').innerText(), /Nothing found|No words heard|Synced/);
+      }
     }
 
     // ---- the DSD song plays from its playback copy

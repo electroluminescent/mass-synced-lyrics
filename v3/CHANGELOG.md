@@ -1,5 +1,14 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.18
+- **The steps are one group, with Auto sync attached to its right.** Isolate Vocals, Interpret Lyrics from audio,
+  Find synced lyrics and Select Best Match | Word-sync sit inside one outlined group; the green **Auto sync** button
+  joined to its right edge does every step the song still needs, in order: isolate the vocals (unless Interpret
+  listens to the mix), interpret, find synced lyrics, select the best match and word-sync it. Steps already done
+  are skipped. While it runs it reads "Stop", with the step under it; clicking it then stops. When it ends the
+  line under it says how ("Synced", "Nothing found", "Stopped"…).
+- In a narrow window the steps wrap onto a second row inside the group instead of pushing Auto sync off the card.
+
 ## 3.0.0-alpha.17
 - **Word-sync uses the interpreted lyrics for where lines end, not only where words start.** A found version with a
   long silence inside a line (an instrumental it doesn't mark: "And you won't think that" at 6:12 in Let It Happen,

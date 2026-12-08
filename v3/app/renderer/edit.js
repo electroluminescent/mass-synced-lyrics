@@ -97,15 +97,24 @@ export class EditPage {
         'lines, each word timed from the song (the words heard, and where its letters are sung). With none chosen, the ' +
         'best match is chosen first.' }), 'clock', 'Word-sync');
     this.matchNote = el('span', { class: 'caption action-note' });
+    this.autoLabel = el('span', { class: 'a-main', text: 'Auto sync' });
+    this.autoNote = el('span', { class: 'a-sub' });
+    this.btnAuto = el('button', { class: 'auto-btn', onclick: () => this.autoSync(), disabled: true,
+      hint: 'Everything, in order, for this song: isolate the vocals and interpret the lyrics (unless done), look for ' +
+        'synced lyrics (unless found), select the best match and word-sync it.' },
+    icon('sparkle', 20), el('span', { class: 'a-text' }, this.autoLabel, this.autoNote));
     const transport = el('div', { class: 'row transport' }, this.btnPlay,
       el('button', { class: 'icon', onclick: () => this.toLastStop(), hint: 'Back to where playback last stopped (Backspace)' }, icon('lastStop')),
       this.time, el('span', { class: 'muted vol-icon' }, icon('volume')), this.vol, this.volLbl, this.audioNote,
-      // the song's actions side by side, each with what it's doing underneath
-      el('div', { class: 'actions' },
-        el('div', { class: 'action' }, this.btnIso, this.vocalsNote, this.srcCtl),
-        el('div', { class: 'action' }, this.btnHeard, this.heardNote),
-        el('div', { class: 'action' }, el('div', { class: 'split' }, this.btnFind, this.btnCount), this.onlineNote),
-        el('div', { class: 'action match' }, el('div', { class: 'split' }, this.btnMatch, this.btnSync), this.matchNote)));
+      // the song's actions side by side, each with what it's doing underneath, grouped, with Auto sync (all of
+      // them, in order) attached on the right
+      el('div', { class: 'pipeline' },
+        el('div', { class: 'actions' },
+          el('div', { class: 'action' }, this.btnIso, this.vocalsNote, this.srcCtl),
+          el('div', { class: 'action' }, this.btnHeard, this.heardNote),
+          el('div', { class: 'action' }, el('div', { class: 'split' }, this.btnFind, this.btnCount), this.onlineNote),
+          el('div', { class: 'action match' }, el('div', { class: 'split' }, this.btnMatch, this.btnSync), this.matchNote)),
+        this.btnAuto));
     hint(this.btnPlay, () => (this.s.space_replays
       ? 'Play / pause (Ctrl+Space) · Space: play again from where playback last started'
       : 'Play / pause (Space) · Ctrl+Space: play again from where playback last started'));
@@ -231,6 +240,8 @@ export class EditPage {
     const nOnline = open.candidates.filter((c) => !['embedded', 'folder'].includes(c.source)).length;
     this.onlineNote.textContent = nOnline ? `${nOnline} found before` : '';
     this.btnFind.disabled = false;
+    this.btnAuto.disabled = false;
+    if (!this.autoBusy) this.autoNote.textContent = '';
     this.markSource();
     this.updateHeardButton();
     this.alignIfNeeded();
@@ -483,6 +494,48 @@ export class EditPage {
   chooseLane(l) {
     if (l.group === 'found' && l.cand) { this.useFound(l.cand); return; }
     this.setView(l.key);
+  }
+
+  /** Auto sync: each step that isn't done yet, in order; stopping stops the step going on and the rest. */
+  async autoSync() {
+    if (!this.open) return;
+    if (this.autoBusy) {
+      this.autoStop = true;
+      if (this.heardBusy || this.vocalsBusy) window.api.call('heard.stop');
+      if (this.onlineBusy || this.matchBusy) window.api.call('online.stop');
+      return;
+    }
+    const id = this.open.track.id;
+    const here = () => !this.autoStop && this.open && this.open.track.id === id;
+    this.autoBusy = id;
+    this.autoStop = false;
+    this.btnAuto.classList.add('busy');
+    this.autoLabel.textContent = 'Stop';
+    const step = (t) => { this.autoNote.textContent = t; };
+    let result = '';
+    try {
+      if (this.s.heard_source !== 'mix' && !this.open.vocals) { step('Isolating vocals'); await this.isolate(); }
+      if (!here()) return;
+      const heard = () => this.open.heard && this.open.heard.status === 'ready';
+      if (!heard()) { step('Interpreting'); await this.extract(); }
+      if (!here()) return;
+      if (!heard()) { result = 'Interpreting failed'; return; }
+      if (!this.heardReady()) { result = 'No words heard'; return; }
+      if (!bestMatch(this.open.candidates)) { step('Finding lyrics'); await this.findOnline(); }
+      if (!here()) return;
+      if (!bestMatch(this.open.candidates)) { result = 'Nothing found'; return; }
+      step('Word-syncing');
+      this.selectBest();
+      await this.syncWords();
+      if (!here()) return;
+      result = this.chosen() && this.chosen().source === 'wordsync' ? 'Synced' : 'Word-sync failed';
+    } finally {
+      this.autoBusy = null;
+      this.btnAuto.classList.remove('busy');
+      this.autoLabel.textContent = 'Auto sync';
+      step(this.autoStop ? 'Stopped' : result);
+      this.autoStop = false;
+    }
   }
 
   heardReady() { const h = this.open && this.open.heard; return !!(h && h.status === 'ready' && h.words && h.words.length); }
