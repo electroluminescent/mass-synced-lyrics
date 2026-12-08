@@ -39,3 +39,12 @@ def test_decode_bytes():
     assert lyr.decode_bytes(b"\xef\xbb\xbfa") == "a"
     assert lyr.decode_bytes("é".encode("utf-16")) == "é"
     assert lyr.decode_bytes(b"caf\xe9") == "café"
+
+
+def test_a_tag_without_a_word_is_a_pause():
+    from msl import lyrics as lyr
+    ln = lyr.parse("[00:01.00]<00:01.00>Hello <00:01.50> <00:02.00>world <00:02.60>").lines[0]
+    assert [w.to_json() for w in ln.words] == [[1.0, "Hello"], [1.5, ""], [2.0, "world"], [2.6, ""]]
+    assert ln.text == "Hello world"
+    assert lyr.to_lrc(lyr.parse("[00:01.00]<00:01.00>Hello <00:01.50> <00:02.00>world <00:02.60>")) == \
+        "[00:01.00]<00:01.00>Hello <00:01.50> <00:02.00>world <00:02.60>"

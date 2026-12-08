@@ -234,14 +234,14 @@ SCHEMA: tuple[Setting, ...] = (
 
     # ---------------------------------------------------------------- writing
     Setting("output_mode", "write", "Write lyrics", "Into the audio file, or as an .lrc file beside it.",
-            "choice", "embed", choices=(("embed", "Into the file"), ("lrc", ".lrc beside the file"))),
+            "choice", "embed", LIVE, choices=(("embed", "Into the file"), ("lrc", ".lrc beside the file"))),
     Setting("lrc_action", "write", "After writing into the file",
-            "What to do with an .lrc file beside the song once its lyrics are in the file.", "choice", "keep",
+            "What to do with an .lrc file beside the song once its lyrics are in the file.", "choice", "keep", LIVE,
             choices=(("keep", "Keep it"), ("recycle", "Move to the Recycle Bin"), ("delete", "Delete it"))),
     Setting("restore_mtime", "write", "Keep file dates", "Writing lyrics doesn't change the file's modified date.",
-            "bool", True),
-    Setting("backups", "write", "Keep the old lyrics", "Remember the lyrics each file had, so they can be put back.",
-            "bool", True),
+            "bool", True, LIVE),
+    Setting("backups", "write", "Keep the old lyrics", "Remember the lyrics each file had before they were replaced (the last 20 versions "
+            "per file, in the app's backups folder).", "bool", True, LIVE),
 
     # ---------------------------------------------------------------- sessions
     Setting("session_restore", "sessions", "On start",

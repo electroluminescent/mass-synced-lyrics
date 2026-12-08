@@ -1,5 +1,35 @@
 # Changelog (version 3)
 
+## 3.0.0-alpha.19
+- **Save** (attached to the right of the group): saves the Edited lyrics into the song's file, with their word
+  times (enhanced LRC). Where depends on Configuration → Writing → Write lyrics:
+  - **Into the file** (the default), by format:
+    - MP3, WAV, AIFF, DSF and DFF: USLT (any SYLT is removed);
+    - FLAC, Ogg and Opus: LYRICS (any SYNCEDLYRICS and UNSYNCEDLYRICS is removed);
+    - M4A: ©lyr;
+    - WavPack, APE and Musepack: Lyrics;
+    - WMA: WM/Lyrics.
+  - **As an .lrc beside the file**.
+
+  Each save is read back to check it. Under the button: "Not saved", or "In the file" once the file holds exactly
+  what Edited shows.
+
+  The rest of the Writing settings now work too:
+  - **Keep file dates** (on by default).
+  - **Keep the old lyrics**: what the file held is kept in the app's `backups` folder, the last 20 versions per
+    file.
+  - **After writing into the file**: keep, recycle or delete an .lrc beside the song.
+
+  Writing can change a file's size. The song's cached work (lyrics interpreted, isolated vocals, versions found
+  online, the playback copy) is named after its size and date, so it's renamed to stay with the file. If Edited
+  was made from the lyrics in the file, those lyrics now include your edits, so Edited starts afresh from them.
+- **Auto sync & Save**: a smaller button under Auto sync. It auto syncs, then saves.
+- **The needle on the playing bar in the lyric list**: a red line on the bar, where the song is in that bar (as
+  the bar is drawn), moving as it plays.
+- Word times read from enhanced LRC are kept more faithfully:
+  - a time with no word after it (`<00:13.10>` at a line's end, or between words) is a pause;
+  - a word with no time of its own goes with the word before it, instead of being dropped from the line's words.
+
 ## 3.0.0-alpha.18
 - **The steps are one group, with Auto sync attached to its right.** Isolate Vocals, Interpret Lyrics from audio,
   Find synced lyrics and Select Best Match | Word-sync sit inside one outlined group; the green **Auto sync** button

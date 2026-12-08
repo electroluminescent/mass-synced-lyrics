@@ -36,7 +36,7 @@ Remove-Item -Recurse -Force dist\msl3-engine -ErrorAction SilentlyContinue
 & $Python @pyArgs -m PyInstaller --noconfirm --clean --onedir --console --name msl3-engine --paths (Join-Path $work "engine") `
     --distpath dist --workpath build\pyinstaller --specpath build `
     --icon (Join-Path $work "app\build\icon.ico") --collect-all av --collect-all faster_whisper --collect-all ctranslate2 `
-    --collect-all onnxruntime --collect-all tokenizers --exclude-module tkinter --exclude-module torch `
+    --collect-all onnxruntime --collect-all tokenizers --collect-submodules send2trash --exclude-module tkinter --exclude-module torch `
     --exclude-module scipy --exclude-module pandas --exclude-module matplotlib (Join-Path $work "engine\launcher.py")
 if ($LASTEXITCODE) { throw "PyInstaller failed" }
 

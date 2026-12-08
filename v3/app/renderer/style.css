@@ -322,6 +322,9 @@ button.view-btn { --lane: oklch(78% 0.12 262); background: var(--lane); border-c
 button.view-btn:hover:not(:disabled) { background: var(--lane); filter: brightness(1.08); }
 button.view-btn .ro { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 8px; background: oklch(0.0% 0.000 0.0 / 0.14); }
 button.view-btn .dd, button.online-count .dd { transform: rotate(90deg); opacity: .75; }
+/* the needle on the playing bar */
+.lyrics .bar .list-needle { position: absolute; left: -1px; top: -3px; bottom: -3px; width: 2px; border-radius: 1px; z-index: 3;
+  background: oklch(67.3% 0.215 25.0); pointer-events: none; box-shadow: 0 0 0 1px oklch(100% 0 0 / 0.35); }
 .lyrics .bar.ro { --lane: oklch(78% 0.12 262); background: color-mix(in oklch, var(--lane) 30%, transparent); border-left-color: var(--lane); }
 .lyrics .bar.ro .seg { display: flex; align-items: center; height: 26px; overflow: hidden; white-space: nowrap; color: var(--fg); cursor: default; }
 
@@ -329,15 +332,24 @@ button.view-btn .dd, button.online-count .dd { transform: rotate(90deg); opacity
 .transport .pipeline { margin-left: auto; max-width: 100%; display: flex; align-items: stretch; border: 1px solid var(--border);
   border-radius: 12px; background: var(--surface2); }
 .transport .pipeline .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 10px; align-items: flex-start; padding: 7px 10px 5px; min-width: 0; }
-.transport .pipeline > .auto-btn { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; min-width: 132px;
+.transport .pipeline > .auto-col { flex: none; display: flex; flex-direction: column; min-width: 140px; border-left: 1px solid var(--border); }
+.transport .pipeline .auto-btn { flex: 1; display: flex; align-items: center; gap: 8px; padding: 0 16px; border: none; border-radius: 0;
+  height: auto; background: oklch(78% 0.12 145); color: oklch(18% 0.05 145); font-weight: 700; }
+.transport .pipeline .auto-btn:hover:not(:disabled) { background: oklch(82% 0.11 145); }
+.transport .pipeline .auto-btn.busy { background: oklch(78% 0.12 25); color: oklch(18% 0.05 25); }
+.transport .pipeline .auto-save { flex: none; height: 24px; display: flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 0 10px; border: none; border-top: 1px solid oklch(66% 0.11 145); border-radius: 0; background: oklch(71% 0.13 145);
+  color: oklch(16% 0.05 145); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.transport .pipeline .auto-save:hover:not(:disabled) { background: oklch(75% 0.125 145); }
+.transport .pipeline > .save-btn { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; min-width: 118px;
   border: none; border-left: 1px solid var(--border); border-radius: 0 11px 11px 0; height: auto;
-  background: oklch(78% 0.12 145); color: oklch(18% 0.05 145); font-weight: 700; }
-.transport .pipeline > .auto-btn:hover:not(:disabled) { background: oklch(82% 0.11 145); }
-.transport .pipeline > .auto-btn.busy { background: oklch(78% 0.12 25); color: oklch(18% 0.05 25); }
-.transport .pipeline > .auto-btn:disabled { opacity: .5; }
-.auto-btn .a-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
-.auto-btn .a-main { font-size: 14px; }
-.auto-btn .a-sub { font-size: 10.5px; font-weight: 500; opacity: .8; min-height: 12px; white-space: nowrap; }
+  background: oklch(80% 0.09 255); color: oklch(18% 0.05 260); font-weight: 700; }
+.transport .pipeline > .save-btn:hover:not(:disabled) { background: oklch(84% 0.08 255); }
+.transport .pipeline > .save-btn.saved { background: oklch(90% 0.035 255); }
+.transport .pipeline .auto-btn:disabled, .transport .pipeline .auto-save:disabled, .transport .pipeline > .save-btn:disabled { opacity: .5; }
+.auto-btn .a-text, .save-btn .a-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
+.auto-btn .a-main, .save-btn .a-main { font-size: 14px; }
+.auto-btn .a-sub, .save-btn .a-sub { font-size: 10.5px; font-weight: 500; opacity: .8; min-height: 12px; white-space: nowrap; }
 .transport .action { display: flex; flex-direction: column; align-items: center; gap: 3px; width: 232px; }
 .transport .action > button { width: 100%; justify-content: center; }
 .transport .action-note { width: 100%; min-height: 14px; font-size: 11.5px; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

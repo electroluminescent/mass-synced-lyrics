@@ -28,7 +28,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import __version__, app_dir, decode, formats, heard, online, sources, vocals, wordsync
+from . import __version__, app_dir, decode, formats, heard, online, sources, vocals, wordsync, write
 from .library import Library, walk
 from .server import Deferred
 from .settings import Store, schema_json
@@ -60,7 +60,7 @@ class Backend:
             "track.open": self.track_open, "audio.copy": self.audio_copy, "edits.save": self.edits_save,
             "heard.extract": self.heard_extract, "heard.align": self.heard_align,
             "online.find": self.online_find, "online.stop": self.online_stop, "online.wordsync": self.online_wordsync, "heard.stop": self.heard_stop, "heard.get": self.heard_get,
-            "vocals.make": self.vocals_make,
+            "vocals.make": self.vocals_make, "lyrics.write": self.lyrics_write,
         }
         self._save_timer = None
         self.restored = 0
@@ -496,6 +496,39 @@ class Backend:
         if self._heard_cancel:
             self._heard_cancel.set()
         return True
+
+    # ---------------------------------------------------------------- saving (Write lyrics)
+    def lyrics_write(self, id: str, text: str) -> Deferred:  # noqa: A002
+        """Save lyrics (the window's Edited, as LRC) into the song's file or beside it; then the song as it is now."""
+        d = Deferred()
+        t = self.library.get(id)
+        if t is None:
+            d.reject("That song isn't in the list any more.")
+            return d
+        opts = self.opts()
+        post = self.loop.post
+
+        def work():
+            try:
+                res = write.save(t.path, text, opts)
+                fresh = self.library.read_track(t.path, opts)
+                cands = sources.local_candidates(fresh.path, fresh.info, opts)
+                cands += online.cached(fresh.path, fresh.info.duration or None)
+                lines = sum(1 for ln in text.splitlines() if ln.strip())
+                post(self.log, f"Saved {lines} lines of lyrics to {res['where']}: {os.path.basename(t.path)}"
+                               + (f" ({res['note']})" if res["note"] else ""))
+
+                def done():
+                    self.library.add(fresh)
+                    self.save_session()
+                    d.resolve({"track": fresh.to_json(), "candidates": [c.to_json() for c in cands], **res})
+                post(done)
+            except Exception as e:  # noqa: BLE001
+                post(self.log, f"Saving the lyrics failed: {type(e).__name__}: {e}")
+                post(d.reject, f"{e}")
+
+        threading.Thread(target=work, daemon=True).start()
+        return d
 
     # ---------------------------------------------------------------- edits
     # Kept per song as operations on a version (see the window's edits.js), not as changed text: the same

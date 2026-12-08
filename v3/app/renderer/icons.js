@@ -29,6 +29,7 @@ const P = {
   leadOut: '<path d="M4 7h8.5a4 4 0 0 1 4 4v8"/><path d="M12.5 15l4 4 4-4"/>',
   leadIn: '<path d="M7 3v6a4 4 0 0 0 4 4h9"/><path d="M16 9l4 4-4 4"/>',
   // everything at once: a four-pointed spark and a small one
+  saveFile: '<path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4"/><path d="M12.5 10.5v6.5"/><path d="M9.8 14.3l2.7 2.7 2.7-2.7"/>',
   sparkle: '<path d="M10 3.5l1.6 4.9 4.9 1.6-4.9 1.6L10 16.5l-1.6-4.9L3.5 10l4.9-1.6z"/><path d="M17.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
 };
 

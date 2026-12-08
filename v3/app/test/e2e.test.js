@@ -182,6 +182,18 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     await until(page, () => window.app.edit.audio.playing && window.app.edit.audio.position() > 1.3, null, 5000, 'playing');
     await until(page, () => document.querySelector('#edit .lyrics .playing') !== null, null, 5000, 'the word playing highlighted');
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#edit .lyrics .playing')).fontWeight), '400', 'not bold');
+    // the needle on the playing bar, moving along it
+    const needleX = () => page.evaluate(() => {
+      const n = document.querySelector('#edit .lyrics .ln.now .bar .list-needle');
+      if (!n) return null;
+      const b = n.parentNode.getBoundingClientRect(), r = n.getBoundingClientRect();
+      return r.left + r.width / 2 - b.left;
+    });
+    const nx1 = await needleX();
+    await page.waitForTimeout(250);
+    const nx2 = await needleX();
+    assert.ok(nx1 !== null && nx1 > 0 && nx2 > nx1, `the needle on the bar: ${nx1} → ${nx2}`);
+    assert.equal(await page.locator('#edit .lyrics .list-needle').count(), 1);
     await same(page, 'Space');
 
     await page.keyboard.press(' ');
@@ -314,16 +326,20 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
     const widths = await page.evaluate(() => [...document.querySelectorAll('#edit .action')].map((a) =>
       [a.querySelector(':scope > button, :scope > .split').getBoundingClientRect().width, a.querySelector('.action-note').getBoundingClientRect().width]));
     assert.equal(widths.length, 4);                       // Isolate Vocals, Interpret, Find synced lyrics, Select Best Match | Word-sync
-    // all of them in one group, with Auto sync attached on its right
-    const grouped = await page.evaluate(() => {
-      const g = document.querySelector('#edit .pipeline'), auto = g && g.querySelector(':scope > .auto-btn');
-      if (!g || !auto) return null;
-      const gr = g.getBoundingClientRect(), ar = auto.getBoundingClientRect(), acts = g.querySelector('.actions').getBoundingClientRect();
+    // all of them in one group; attached on its right, Auto sync (Auto sync & Save under it), then Save
+    const groupCheck = () => page.evaluate(() => {
+      const g = document.querySelector('#edit .pipeline'), col = g && g.querySelector(':scope > .auto-col'), save = g && g.querySelector(':scope > .save-btn');
+      if (!g || !col || !save) return null;
+      const auto = col.querySelector('.auto-btn'), both = col.querySelector('.auto-save');
+      const gr = g.getBoundingClientRect(), cr = col.getBoundingClientRect(), sr = save.getBoundingClientRect(), acts = g.querySelector('.actions').getBoundingClientRect();
+      const ar = auto.getBoundingClientRect(), br = both.getBoundingClientRect();
       const card = document.querySelector('#edit .card.head').getBoundingClientRect();
-      return { inside: g.querySelectorAll('.action').length, right: Math.abs(ar.right - gr.right) < 2, after: ar.left >= acts.right - 1,
-        tall: ar.height >= acts.height - 2, enabled: !auto.disabled, shown: gr.right <= card.right + 0.5 && gr.left >= card.left - 0.5 };
+      return { inside: g.querySelectorAll('.action').length, after: cr.left >= acts.right - 1, saveLast: Math.abs(sr.right - gr.right) < 2 && sr.left >= cr.right - 1,
+        tall: cr.height >= acts.height - 2 && sr.height >= acts.height - 2, under: br.top >= ar.bottom - 1 && br.height < ar.height,
+        enabled: !auto.disabled && !both.disabled, shown: gr.right <= card.right + 0.5 && gr.left >= card.left - 0.5 };
     });
-    assert.deepEqual(grouped, { inside: 4, right: true, after: true, tall: true, enabled: true, shown: true });
+    const GROUPED = { inside: 4, after: true, saveLast: true, tall: true, under: true, enabled: true, shown: true };
+    assert.deepEqual(await groupCheck(), GROUPED);
     for (const [b, n] of widths) assert.ok(n <= b + 0.5, JSON.stringify(widths));
     const headCheck = () => page.evaluate(() => {       // the song's card is never squeezed: buttons and notes show
       const h = document.querySelector('#edit .card.head'), r = h.getBoundingClientRect();
@@ -337,9 +353,25 @@ test('the app starts, opens music, edits, plays, and resumes where it left off',
       const head = await headCheck();
       assert.ok(!head.clipped && !head.out, `${w}x${h}: ${JSON.stringify(head)}`);
       assert.ok(!/null|undefined/.test(head.view), head.view);
+      assert.deepEqual(await groupCheck(), GROUPED, `${w}x${h}`);
       if (SHOTS && w === 1000) await page.screenshot({ path: path.join(SHOTS, '2c-small.png') });
     }
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1500, 960));
+
+    // ---- Save: Edited goes into the file (read back as the file's lyrics), with its word times
+    assert.equal(await page.locator('#edit .save-btn .a-sub').innerText(), 'Not saved');
+    const editedLrc = await page.evaluate(() => window.app.edit.savedText());
+    assert.match(editedLrc, /<00:0\d\.\d\d>/, 'word times');
+    await page.click('#edit .save-btn');
+    await until(page, () => !window.app.edit.saveBusy, null, 20000, 'saved');
+    assert.equal(await page.locator('#edit .save-btn .a-sub').innerText(), 'In the file');
+    const inFile = await page.evaluate(() => { const e = window.app.edit; const c = e.saveTarget(); return c && e.textOf(c); });
+    assert.equal(inFile, editedLrc);
+    assert.ok(await page.evaluate(() => window.app.edit.lanes.some((l) => l.label === 'Current' && l.bars.length)), 'Current shows them');
+    assert.equal(await page.evaluate(() => window.app.edit.chosen().key), 'folder:01 - Tone.lrc', 'Edited still from its version');
+    // the song list now says the file has synced lyrics
+    assert.ok(await page.evaluate(() => window.app.rows.find((r) => r.id === window.app.edit.open.track.id).lyrics.embedded === 'synced'));
+
     // the song list is resized with the handle beside it (and remembered)
     await page.waitForTimeout(300);
     const sp = await page.locator('#edit > .splitter').boundingBox();

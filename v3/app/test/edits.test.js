@@ -146,3 +146,37 @@ test('Shift-drag separates (a gap, nothing else moves); separate into a new bar;
   d = E.apply(E.apply(doc, { op: 'insertGap', before: 2, t: 5 }, 10), { op: 'mergeBars', i: 1 }, 10);
   assert.deepEqual(d.map((l) => [l.start, l.text]), [[1, 'a b c'], [4, 'd'], [6, 'e']]);
 });
+
+test('written out as LRC: word times, plain lines, gaps; a lead-in before the first word kept as the line start', async () => {
+  const E = await load();
+  const lead = { synced: true, lines: [{ start: 0.5, end: 2, text: 'Late start', words: [[1, 'Late'], [1.5, 'start']] }] };
+  assert.equal(E.toLrc(E.docFrom(cand, 12)), '[00:01.00]<00:01.00>Paper <00:02.00>boats <00:03.00>sail\n[00:04.00]On the river\n[00:08.00]');
+  assert.equal(E.toLrc(E.docFrom(lead, 4)), '[00:00.50]<00:01.00>Late <00:01.50>start');
+  const d = E.apply(E.docFrom(cand, 12), { op: 'word', i: 0, j: 1, text: 'ships' }, 12);
+  assert.match(E.toLrc(d), /<00:02\.00>ships/);
+  assert.equal(E.toLrc([{ start: 65.432, end: 70, text: 'x', words: [] }]), '[01:05.43]x');
+  // a pause (an empty word) keeps its time; a word of several (no time between them) stays one
+  const paused = [{ start: 3.5, end: 5, text: 'Second line', words: [{ t: 3.5, text: 'Second line' }, { t: 4.2, text: '' }] }];
+  assert.equal(E.toLrc(paused), '[00:03.50]<00:03.50>Second line <00:04.20>');
+});
+
+test('untimed words join the word before them (as LRC read back gives them)', async () => {
+  const E = await load();
+  const c = { synced: true, lines: [{ start: 3.5, end: 5, text: 'Second line', words: [[3.5, 'Second'], [null, 'line'], [4.2, '']] },
+    { start: 5, end: 7, text: 'Pre word two', words: [[null, 'Pre'], [5.5, 'word'], [6, 'two']] }] };
+  const d = E.docFrom(c, 7);
+  assert.deepEqual(d[0].words, [{ t: 3.5, text: 'Second line' }, { t: 4.2, text: '' }]);
+  assert.deepEqual(d[1].words.map((w) => [w.t, w.text]), [[5, 'Pre'], [5.5, 'word'], [6, 'two']]);
+  assert.equal(E.toLrc(d), '[00:03.50]<00:03.50>Second line <00:04.20>\n[00:05.00]<00:05.00>Pre <00:05.50>word <00:06.00>two');
+});
+
+test('where a time falls along a row as drawn (long parts drawn CAP long)', async () => {
+  const E = await load();
+  const d = E.docFrom(cand, 30);
+  assert.equal(E.rowX(d[0], 1.5), 0.5);
+  assert.equal(E.rowX(d[0], 3.25), 2.25);
+  assert.equal(E.rowX(d[1], 4), 0);
+  const long = { start: 0, end: 30, text: 'held', words: [] };
+  assert.equal(E.rowX(long, 29), E.CAP);                                   // drawn CAP long: the needle stops at its end
+  assert.equal(E.rowX(d[0], 0), 0);
+});

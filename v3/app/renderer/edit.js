@@ -10,7 +10,7 @@ import { LANE_COLORS, bestMatch, buildLanes, defaultChoice, formatBadge, isFound
 
 const VOCALS_COLOR = 'oklch(69.7% 0.107 297.4)';   // the vocals' waveform colour
 const COUNTS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20];   // how many synced versions to find
-import { CAP, History, apply, docFrom, dragStart, dragWord, handles, insertBarTime, rangeTimes, separateOp, replay, rowLayout, selectionRange, timesOp, toLines, wordAt } from './edits.js';
+import { CAP, History, apply, docFrom, dragStart, dragWord, handles, insertBarTime, rangeTimes, separateOp, replay, rowLayout, rowX, selectionRange, timesOp, toLines, toLrc, wordAt } from './edits.js';
 import { SongList } from './songlist.js';
 import { Timeline, flash } from './timeline.js';
 import { lighten, mix } from './color.js';
@@ -103,6 +103,16 @@ export class EditPage {
       hint: 'Everything, in order, for this song: isolate the vocals and interpret the lyrics (unless done), look for ' +
         'synced lyrics (unless found), select the best match and word-sync it.' },
     icon('sparkle', 20), el('span', { class: 'a-text' }, this.autoLabel, this.autoNote));
+    this.btnAutoSave = el('button', { class: 'auto-save', onclick: () => (this.autoBusy ? this.autoSync() : this.autoSync(true)), disabled: true,
+      hint: () => 'Auto sync, then save the Edited lyrics ' + this.saveWhere() + '.' }, icon('saveFile', 14), 'Auto sync & Save');
+    // saving Edited: into the song's file (or an .lrc beside it, per Write lyrics), with whether it's there already
+    this.saveLabel = el('span', { class: 'a-main', text: 'Save' });
+    this.saveNote = el('span', { class: 'a-sub' });
+    this.btnSave = el('button', { class: 'save-btn', onclick: () => this.saveFile(), disabled: true,
+      hint: () => 'Save the Edited lyrics ' + this.saveWhere() + (this.s.output_mode === 'lrc' ? '' : ', replacing the lyrics ' +
+        'there') + (this.s.backups === false ? '.' : ' (what was there is kept: Configuration, Writing).') },
+    icon('saveFile', 20), el('span', { class: 'a-text' }, this.saveLabel, this.saveNote));
+    this.listNeedle = el('div', { class: 'list-needle' });
     const transport = el('div', { class: 'row transport' }, this.btnPlay,
       el('button', { class: 'icon', onclick: () => this.toLastStop(), hint: 'Back to where playback last stopped (Backspace)' }, icon('lastStop')),
       this.time, el('span', { class: 'muted vol-icon' }, icon('volume')), this.vol, this.volLbl, this.audioNote,
@@ -114,7 +124,8 @@ export class EditPage {
           el('div', { class: 'action' }, this.btnHeard, this.heardNote),
           el('div', { class: 'action' }, el('div', { class: 'split' }, this.btnFind, this.btnCount), this.onlineNote),
           el('div', { class: 'action match' }, el('div', { class: 'split' }, this.btnMatch, this.btnSync), this.matchNote)),
-        this.btnAuto));
+        el('div', { class: 'auto-col' }, this.btnAuto, this.btnAutoSave),
+        this.btnSave));
     hint(this.btnPlay, () => (this.s.space_replays
       ? 'Play / pause (Ctrl+Space) · Space: play again from where playback last started'
       : 'Play / pause (Space) · Ctrl+Space: play again from where playback last started'));
@@ -241,7 +252,10 @@ export class EditPage {
     this.onlineNote.textContent = nOnline ? `${nOnline} found before` : '';
     this.btnFind.disabled = false;
     this.btnAuto.disabled = false;
+    this.btnAutoSave.disabled = !!this.autoBusy;
     if (!this.autoBusy) this.autoNote.textContent = '';
+    this.saveNote.textContent = '';
+    this.markSave();
     this.markSource();
     this.updateHeardButton();
     this.alignIfNeeded();
@@ -470,6 +484,7 @@ export class EditPage {
     this.btnRedo.disabled = !this.hist.canRedo(this.choice || '');
     this.btnReset.disabled = this.btnUndo.disabled;
     this.markMatch();
+    this.markSave();
   }
 
   /** Timelines and the list after the document changed (rowOnly: just that row of the list, during drags). */
@@ -479,6 +494,7 @@ export class EditPage {
     this.ov.setModel({ lanes: this.lanes });
     this.zm.setModel({ lanes: this.lanes });
     if (rowOnly !== null) this.renderRow(rowOnly); else this.renderLyrics();
+    this.markSave();
   }
 
   choose(key) {
@@ -497,7 +513,7 @@ export class EditPage {
   }
 
   /** Auto sync: each step that isn't done yet, in order; stopping stops the step going on and the rest. */
-  async autoSync() {
+  async autoSync(save = false) {
     if (!this.open) return;
     if (this.autoBusy) {
       this.autoStop = true;
@@ -510,6 +526,7 @@ export class EditPage {
     this.autoBusy = id;
     this.autoStop = false;
     this.btnAuto.classList.add('busy');
+    this.btnAutoSave.disabled = true;
     this.autoLabel.textContent = 'Stop';
     const step = (t) => { this.autoNote.textContent = t; };
     let result = '';
@@ -529,12 +546,96 @@ export class EditPage {
       await this.syncWords();
       if (!here()) return;
       result = this.chosen() && this.chosen().source === 'wordsync' ? 'Synced' : 'Word-sync failed';
+      if (save && result === 'Synced') {
+        step('Saving');
+        result = (await this.saveFile()) ? 'Synced & saved' : 'Saving failed';
+      }
     } finally {
       this.autoBusy = null;
       this.btnAuto.classList.remove('busy');
+      this.btnAutoSave.disabled = !this.open;
+      this.markSave();
       this.autoLabel.textContent = 'Auto sync';
       step(this.autoStop ? 'Stopped' : result);
       this.autoStop = false;
+    }
+  }
+
+  // ---------------------------------------------------------------- saving Edited (Write lyrics)
+  saveWhere() { return this.s.output_mode === 'lrc' ? 'as an .lrc file beside the song' : 'into the song\'s file'; }
+
+  /** What Save writes: Edited as LRC (plain text when the version in use has no timing). */
+  savedText() {
+    const c = this.chosen();
+    if (!c) return '';
+    if (!c.synced) return c.lines.map((l) => l.text || '').join('\n').trim();
+    return this.doc.length ? toLrc(this.doc) : '';
+  }
+
+  /** The version Save writes over: the lyrics in the file, or the .lrc beside it. */
+  saveTarget() {
+    if (!this.open) return null;
+    if (this.s.output_mode === 'lrc') {
+      const p = (this.open.track.path || '').split(/[\\/]/).pop();
+      const name = p.replace(/\.[^.]*$/, '') + '.lrc';
+      return this.open.candidates.find((c) => c.key === 'folder:' + name) || null;
+    }
+    return this.open.candidates.find((c) => c.source === 'embedded') || null;
+  }
+
+  textOf(c) {
+    if (!c) return '';
+    if (!this.lrcOf) this.lrcOf = new WeakMap();
+    if (!this.lrcOf.has(c)) this.lrcOf.set(c, c.synced ? toLrc(docFrom(c, this.duration())) : c.lines.map((l) => l.text || '').join('\n').trim());
+    return this.lrcOf.get(c);
+  }
+
+  /** The Save button: whether there's anything to save, and whether it's saved already. */
+  markSave() {
+    if (!this.btnSave) return;
+    const text = this.open ? this.savedText() : '';
+    const there = !!text && this.textOf(this.saveTarget()) === text;
+    this.btnSave.disabled = !text || !!this.saveBusy || !!this.autoBusy;
+    this.btnSave.classList.toggle('saved', there);
+    if (this.saveBusy) this.saveNote.textContent = 'Saving';
+    else if (!text) this.saveNote.textContent = '';
+    else this.saveNote.textContent = there ? (this.s.output_mode === 'lrc' ? 'In the .lrc' : 'In the file') : 'Not saved';
+  }
+
+  async saveFile() {
+    if (!this.open || this.saveBusy) return false;
+    const text = this.savedText();
+    if (!text) return false;
+    const id = this.open.track.id;
+    const target = this.saveTarget();
+    const fromTarget = !!(target && this.choice === target.key) || (this.chosen() && this.chosen().source === 'embedded' && this.s.output_mode !== 'lrc');
+    this.saveBusy = id;
+    this.markSave();
+    try {
+      const r = await window.api.call('lyrics.write', { id, text });
+      this.app.upsertRows([r.track]);
+      if (!this.open || this.open.track.id !== id) return true;
+      this.open.track = r.track;
+      this.open.candidates = r.candidates;
+      if (fromTarget) {                 // Edited was the lyrics saved over: they now hold the edits, so start afresh
+        for (const k of [this.choice, r.key]) if (k) this.hist.reset(k);
+        this.choice = null;
+        this.choose(r.key);
+      } else {
+        if (!this.chosen()) this.choice = defaultChoice(r.candidates);
+        this.rebuildDoc();
+        this.relane();
+      }
+      return true;
+    } catch (e) {
+      if (this.open && this.open.track.id === id) this.saveNote.textContent = 'Failed (Activity)';
+      this.app.error('Couldn\'t save the lyrics: ' + (e.message || e));
+      return false;
+    } finally {
+      const failed = this.saveNote.textContent.startsWith('Failed');
+      this.saveBusy = null;
+      if (!failed) this.markSave();
+      else this.btnSave.disabled = false;
     }
   }
 
@@ -966,10 +1067,12 @@ export class EditPage {
     this.listW = this.listWidth();
     this.listPps = this.listW / Math.max(1, this.s.view_seconds || 8);
     this.lyrNote.textContent = `${doc.filter((x) => x.text).length} ${l.heard ? 'phrases' : 'bars'} · view only`;
+    this.rowPps = [];
     this.rows = doc.map((ln, i) => {
       const lay = rowLayout(ln);
       const k = lay.total * this.listPps > this.listW ? this.listW / (lay.total * this.listPps) : 1;
       const pps = this.listPps * k;
+      this.rowPps[i] = pps;
       const bar = el('div', { class: 'bar ro' + (ln.text ? '' : ' gap'), style: { width: Math.max(16, lay.total * pps) + 'px', '--lane': l.color } },
         ...lay.segs.map((sg) => el('span', { class: 'seg' + (sg.j >= 0 ? ' word' : ''), 'data-j': sg.j,
           style: { left: sg.x * pps + 'px', width: Math.max(6, sg.len * pps - 1) + 'px' }, text: sg.text,
@@ -1358,6 +1461,12 @@ export class EditPage {
       // readable while it flashes: the brighter the bar, the darker the words (in OKLCH); never bold
       this.playingEl.style.color = f > 0.005 ? mix('oklch(16% 0.04 260)', 'oklch(6% 0.02 260)', Math.min(1, f * 2.2)) : '';
     }
+    // the needle on the playing bar, where in the bar it is (as the bar is drawn)
+    const bar = i >= 0 && doc[i] && this.rows && this.rows[i] ? this.rows[i].querySelector('.bar') : null;
+    if (bar && pos < doc[i].end + 0.05) {
+      if (this.listNeedle.parentNode !== bar) bar.append(this.listNeedle);
+      this.listNeedle.style.transform = `translateX(${rowX(doc[i], pos) * ((this.rowPps && this.rowPps[i]) || this.listPps || 50)}px)`;
+    } else if (this.listNeedle.parentNode) this.listNeedle.remove();
   }
 
   follow(row) {

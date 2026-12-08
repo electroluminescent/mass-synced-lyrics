@@ -123,21 +123,28 @@ def _strip_word_tags(body: str) -> str:
 
 
 def _words(body: str, offset: float) -> list[Word]:
-    """Enhanced LRC: <00:12.00>Paper <00:12.50>boats. Words before the first tag have no time of their own."""
+    """Enhanced LRC: <00:12.00>Paper <00:12.50>boats. Words before the first tag have no time of their own. A tag
+    with no word after it (<00:13.10> at the end, or before the next tag) is where the singing stops: an empty word."""
     if not WORD_TS.search(body):
         return []
     out: list[Word] = []
     pos, t = 0, None
-    for m in WORD_TS.finditer(body):
-        chunk = body[pos:m.start()]
-        for w in chunk.split():
+
+    def take(chunk):
+        nonlocal t
+        words = chunk.split()
+        if not words and t is not None:
+            out.append(Word(t, ""))
+        for w in words:
             out.append(Word(t, w))
             t = None                                 # only the first word after a tag takes its time
+        t = None
+
+    for m in WORD_TS.finditer(body):
+        take(body[pos:m.start()])
         t = max(0.0, _secs(m) - offset)
         pos = m.end()
-    for w in body[pos:].split():
-        out.append(Word(t, w))
-        t = None
+    take(body[pos:])
     return out
 
 

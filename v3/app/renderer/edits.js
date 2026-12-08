@@ -19,8 +19,16 @@ export const MIN = 0.05;          // the shortest a word or bar can be (s)
 export function docFrom(cand, duration) {
   if (!cand || !cand.synced) return [];
   const doc = cand.lines.filter((l) => l.start !== null && l.start !== undefined).map((l) => {
-    const words = (l.words || []).filter((w) => w[0] !== null && w[0] !== undefined).map((w) => ({ t: w[0], text: w[1] }));
-    if (words.length && words[0].t > l.start + 1e-6) words.unshift({ t: l.start, text: '' });   // lead-in before the first timed word
+    // a word without a time of its own goes with the word before it (it's sung in the same stretch); before any, with
+    // the line's start
+    const words = [];
+    let before = '';
+    for (const [t, text] of l.words || []) {
+      if (t !== null && t !== undefined) words.push({ t, text });
+      else if (words.length) words[words.length - 1].text = (words[words.length - 1].text + ' ' + text).trim();
+      else before = (before + ' ' + text).trim();
+    }
+    if (words.length && (before || words[0].t > l.start + 1e-6)) words.unshift({ t: l.start, text: before });   // lead-in before the first timed word
     return { start: l.start, end: l.end, text: l.text || '', words: words.length > 1 ? words : [] };
   });
   return withEnds(doc, duration);
@@ -212,6 +220,36 @@ export function rowLayout(line, cap = CAP) {
     x += s.len;
   }
   return { segs, total: x };
+}
+
+/** Where t falls along a row as drawn (seconds from its left edge, with parts longer than `cap` drawn `cap` long). */
+export function rowX(line, t, cap = CAP) {
+  const lay = rowLayout(line, cap);
+  for (let k = 0; k < lay.segs.length; k++) {
+    const s = lay.segs[k];
+    if (t < s.b || k === lay.segs.length - 1) return s.x + Math.min(Math.max(0, t - s.a), s.len);
+  }
+  return 0;
+}
+
+// ---------------------------------------------------------------- written out
+const ts = (t) => {
+  const cs = Math.round(Math.max(0, t) * 100);
+  return `${String(Math.floor(cs / 6000)).padStart(2, '0')}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
+};
+
+/** The document as LRC: a line per bar, word times as <mm:ss.xx> (enhanced LRC), a gap as an empty timed line.
+ *  Read back (lyrics.py, then docFrom) it's the same document. */
+export function toLrc(doc) {
+  const out = [];
+  doc.forEach((ln) => {
+    // every word with its time; an empty one is a pause (a time with no word), except the lead-in at the line's start
+    const body = ln.words.length
+      ? ln.words.filter((w, k) => k > 0 || w.text.trim()).map((w) => `<${ts(w.t)}>${w.text.trim()}`).join(' ')
+      : (ln.text || '').trim();
+    out.push(`[${ts(ln.start)}]${body}`);
+  });
+  return out.join('\n');
 }
 
 /** Pixels per second so the longest bar (as drawn) fills the width: everything fits, nothing scrolls sideways. */
